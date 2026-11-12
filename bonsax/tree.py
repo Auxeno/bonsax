@@ -161,8 +161,8 @@ class Tree:
 
     >>> tree = Tree(
     ...     Selector(
-    ...         Sequence(charging, go_to_charger),
-    ...         go_to_target,
+    ...         Sequence(Condition(charging), Action(go_to_charger)),
+    ...         Action(go_to_target),
     ...     ),
     ...     default_action=jnp.zeros(2),
     ... )

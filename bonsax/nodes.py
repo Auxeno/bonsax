@@ -1,9 +1,9 @@
 """Built-in behaviour tree nodes.
 
 Leaves:
-    condition  Succeeds when a function returns true.
-    action     Produces an action from a function.
-    write      Updates memory from a function.
+    Condition  Succeeds when a function returns true.
+    Action     Produces an action from a function.
+    Write      Updates memory from a function.
 
 Composites:
     Sequence   Ticks children in order until one does not succeed.
@@ -35,9 +35,9 @@ class _Leaf(Node):
 class Condition(_Leaf):
     """Succeed when `fn(obs, memory)` is true, fail otherwise.
 
-    >>> @condition
-    ... def battery_low(obs, memory):
+    >>> def battery_low(obs, memory):
     ...     return obs.battery < 0.2
+    >>> node = Condition(battery_low)
     """
 
     def tick(
@@ -52,9 +52,9 @@ class Condition(_Leaf):
 class Action(_Leaf):
     """Produce the action `fn(obs, memory)` and succeed.
 
-    >>> @action
-    ... def go_to_charger(obs, memory):
+    >>> def go_to_charger(obs, memory):
     ...     return obs.charger - obs.position
+    >>> node = Action(go_to_charger)
     """
 
     def tick(
@@ -67,9 +67,9 @@ class Action(_Leaf):
 class Write(_Leaf):
     """Replace memory with `fn(obs, memory)` and succeed.
 
-    >>> @write
-    ... def start_charging(obs, memory):
+    >>> def start_charging(obs, memory):
     ...     return memory._replace(charging=True)
+    >>> node = Write(start_charging)
     """
 
     def tick(
@@ -77,11 +77,6 @@ class Write(_Leaf):
     ) -> tuple[Int[Array, ""] | int, PyTree | None, PyTree]:
 
         return SUCCESS, None, _call(self.fn, obs, memory, key)
-
-
-condition = Condition
-action = Action
-write = Write
 
 
 class _Composite(Node):
@@ -96,7 +91,7 @@ class _Composite(Node):
         if functions:
             raise TypeError(
                 f"{type(self).__name__} children must be nodes, got {functions}. "
-                "Wrap functions with condition, action or write."
+                "Wrap functions with Condition, Action or Write."
             )
 
         self.children = children
@@ -130,7 +125,7 @@ class _Composite(Node):
 class Sequence(_Composite, init=False):
     """Tick children in order until one does not succeed. Succeeds if all do.
 
-    >>> recharge = Sequence(battery_low, go_to_charger)
+    >>> recharge = Sequence(Condition(battery_low), Action(go_to_charger))
     """
 
     proceed = SUCCESS
@@ -148,7 +143,7 @@ class Selector(_Composite, init=False):
 class Invert(Node):
     """Swap the success and failure of a child. Other statuses pass through.
 
-    >>> has_target = Invert(target_collected)
+    >>> has_target = Invert(Condition(target_collected))
     """
 
     child: Node

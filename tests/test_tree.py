@@ -5,7 +5,7 @@ import jax.numpy as jnp
 import numpy.testing as npt
 import pytest
 
-from bonsax import SUCCESS, Invert, Node, Selector, Sequence, Tree, action, condition, write
+from bonsax import SUCCESS, Action, Condition, Invert, Node, Selector, Sequence, Tree, Write
 from bonsax.typing import Array
 
 
@@ -17,12 +17,10 @@ class Scale(Node):
         return SUCCESS, self.gain * obs, memory
 
 
-@condition
 def positive(obs, memory):
     return obs > 0
 
 
-@action
 def double(obs, memory):
     return obs * 2.0
 
@@ -44,7 +42,7 @@ class TestNode:
 
     def test_nested_nodes_are_children(self):
         """A composite exposes the leaves of the nodes inside it."""
-        node = Sequence(positive, Scale(jnp.array(2.0)), Invert(Scale(jnp.array(3.0))))
+        node = Sequence(Condition(positive), Scale(jnp.array(2.0)), Invert(Scale(jnp.array(3.0))))
 
         assert jax.tree.leaves(node) == [jnp.array(2.0), jnp.array(3.0)]
 
@@ -78,15 +76,18 @@ class TestNode:
 class TestTree:
     def test_default_action(self):
         """The default action is returned when no action node is reached."""
-        tree = Tree(Sequence(positive, double), default_action=jnp.array(-1.0))
+        tree = Tree(Sequence(Condition(positive), Action(double)), default_action=jnp.array(-1.0))
 
-        action_out, _ = tree.tick(jnp.array(-3.0), jnp.array(0))
+        action, _ = tree.tick(jnp.array(-3.0), jnp.array(0))
 
-        npt.assert_allclose(action_out, -1.0)
+        npt.assert_allclose(action, -1.0)
 
     def test_jit(self):
         """A jitted tick matches an eager one."""
-        tree = Tree(Selector(Sequence(positive, double), Scale(jnp.array(3.0))), jnp.zeros(()))
+        tree = Tree(
+            Selector(Sequence(Condition(positive), Action(double)), Scale(jnp.array(3.0))),
+            jnp.zeros(()),
+        )
         obs, memory = jnp.array(-2.0), jnp.array(0)
 
         expected, _ = tree.tick(obs, memory)
@@ -104,7 +105,10 @@ class TestTree:
 
     def test_vmap_over_obs(self):
         """Each batch element takes its own branch."""
-        tree = Tree(Selector(Sequence(positive, double), Scale(jnp.array(3.0))), jnp.zeros(()))
+        tree = Tree(
+            Selector(Sequence(Condition(positive), Action(double)), Scale(jnp.array(3.0))),
+            jnp.zeros(()),
+        )
         obs = jnp.array([1.0, -1.0])
 
         result, _ = jax.vmap(tree.tick)(obs, jnp.zeros(2, dtype=int))
@@ -124,7 +128,7 @@ class TestTree:
         """Gradients flow from the action to a node's parameters."""
 
         def tick(gain):
-            tree = Tree(Sequence(positive, Scale(gain)), default_action=jnp.zeros(()))
+            tree = Tree(Sequence(Condition(positive), Scale(gain)), default_action=jnp.zeros(()))
             return tree.tick(jnp.array(2.0), jnp.array(0))[0]
 
         npt.assert_allclose(jax.grad(tick)(jnp.array(5.0)), 2.0)
@@ -170,58 +174,51 @@ def step_towards(position, goal):
     return delta * jnp.minimum(SPEED / (distance + 1e-6), 1.0)
 
 
-@write
 def update_charging(obs, memory):
     charging = jnp.where(memory.charging, obs.battery < 0.95, obs.battery < 0.2)
     return memory._replace(charging=charging)
 
 
-@condition
 def charging(obs, memory):
     return memory.charging
 
 
-@condition
 def gems_remaining(obs, memory):
     return ~obs.collected.all()
 
 
-@condition
 def target_collected(obs, memory):
     return obs.collected[memory.target]
 
 
-@write
 def choose_nearest_gem(obs, memory):
     distance = jnp.linalg.norm(obs.gems - obs.position, axis=-1)
     distance = jnp.where(obs.collected, jnp.inf, distance)
     return memory._replace(target=jnp.argmin(distance))
 
 
-@action
 def go_to_charger(obs, memory):
     return step_towards(obs.position, obs.charger)
 
 
-@action
 def go_to_target(obs, memory):
     return step_towards(obs.position, obs.gems[memory.target])
 
 
 robot = Tree(
     Sequence(
-        update_charging,
+        Write(update_charging),
         Selector(
             # Recharge
-            Sequence(charging, go_to_charger),
+            Sequence(Condition(charging), Action(go_to_charger)),
             # Collect gems, keeping the current target until it is collected
             Sequence(
-                gems_remaining,
-                Selector(Invert(target_collected), choose_nearest_gem),
-                go_to_target,
+                Condition(gems_remaining),
+                Selector(Invert(Condition(target_collected)), Write(choose_nearest_gem)),
+                Action(go_to_target),
             ),
             # Park at the charger when finished
-            go_to_charger,
+            Action(go_to_charger),
         ),
     ),
     default_action=jnp.zeros(2),
@@ -234,8 +231,8 @@ def rollout(key, num_steps=1000):
 
     def step(carry, _):
         env, memory = carry
-        move, memory = robot.tick(env, memory)
-        env = env_step(env, move)
+        action, memory = robot.tick(env, memory)
+        env = env_step(env, action)
         return (env, memory), (env.battery, memory.charging)
 
     (env, memory), (battery, was_charging) = jax.lax.scan(step, (env, memory), length=num_steps)
