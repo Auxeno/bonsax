@@ -1,1 +1,184 @@
-"""Root wrapper that ticks a behaviour tree."""
+"""Behaviour tree machinery.
+
+Classes:
+    Node   Base class for nodes. Subclasses implement `tick`.
+    Tree   Wraps a root node and ticks it for an action.
+
+Statuses are the integers `SUCCESS`, `FAILURE`, `RUNNING` and `SKIPPED`.
+Every node is evaluated on every tick. Its results are kept only where it was reached.
+"""
+
+import dataclasses
+import functools
+import inspect
+from collections.abc import Callable, Iterable
+from typing import Any, dataclass_transform
+
+import jax
+import jax.numpy as jnp
+import jax.tree_util as jtu
+import numpy as np
+
+from .typing import Array, Bool, Int, PRNGKey, PyTree
+
+FAILURE, SUCCESS, RUNNING, SKIPPED = 0, 1, 2, 3
+
+
+def _call(fn: Callable, obs: PyTree, memory: PyTree, key: PRNGKey | None) -> PyTree:
+    """Call `fn(obs, memory)`, passing `key` only if its signature declares one."""
+    parameter = inspect.signature(fn).parameters.get("key")
+    if parameter is None:
+        return fn(obs, memory)
+    if key is None and parameter.default is inspect.Parameter.empty:
+        raise ValueError(f"{fn.__qualname__} needs a random key. Pass key=... to Tree.tick.")
+    return fn(obs, memory, key=key)
+
+
+def _is_dynamic(value: Any) -> bool:
+    """Whether a field value holds arrays or nodes, as opposed to static metadata."""
+    if isinstance(value, (tuple, list)):
+        return any(_is_dynamic(item) for item in value)
+    if isinstance(value, dict):
+        return any(_is_dynamic(item) for item in value.values())
+    return isinstance(value, (Array, np.ndarray, Node))
+
+
+def _register_node_as_pytree(cls: type) -> None:
+    """Register a Node subclass as a JAX pytree."""
+    field_names = tuple(field.name for field in dataclasses.fields(cls))
+
+    def flatten_with_keys(node: Any) -> tuple[list[tuple[Any, Any]], tuple]:
+        dynamic = tuple(name for name in field_names if _is_dynamic(getattr(node, name)))
+        static = tuple((name, getattr(node, name)) for name in field_names if name not in dynamic)
+        children = [(jtu.GetAttrKey(name), getattr(node, name)) for name in dynamic]
+        return children, (dynamic, static)
+
+    def unflatten(aux: tuple, children: Iterable[Any]) -> Any:
+        dynamic, static = aux
+        node = object.__new__(cls)
+        for name, value in (*zip(dynamic, children), *static):
+            object.__setattr__(node, name, value)
+        object.__setattr__(node, "_frozen", True)
+        return node
+
+    jtu.register_pytree_with_keys(cls, flatten_with_keys, unflatten)
+
+
+@dataclass_transform()
+class Node:
+    """Base class for behaviour tree nodes.
+
+    Notes
+    -----
+    Subclasses are auto-converted to dataclasses and registered as JAX pytrees.
+    Instances are immutable after `__init__`.
+    Fields holding arrays or nodes are pytree children. Other fields are static metadata.
+
+    Examples
+    --------
+    >>> class Approach(Node):
+    ...     gain: Array
+    ...
+    ...     def tick(self, obs, memory):
+    ...         return SUCCESS, self.gain * (obs.target - obs.position), memory
+    """
+
+    def tick(
+        self, obs: PyTree, memory: PyTree
+    ) -> tuple[Int[Array, ""] | int, PyTree | None, PyTree]:
+        """Return `status, action, memory`. Use `None` for the action if the node has none."""
+        raise NotImplementedError(f"{type(self).__name__} must implement tick")
+
+    def _tick(
+        self,
+        obs: PyTree,
+        memory: PyTree,
+        action: PyTree,
+        reached: Bool[Array, ""] | bool,
+        key: PRNGKey | None,
+    ) -> tuple[Int[Array, ""], PyTree, PyTree, list[Int[Array, ""]]]:
+        """Tick, keeping the new action and memory only where this node was reached."""
+        status, new_action, new_memory = _call(self.tick, obs, memory, key)
+        new_action = action if new_action is None else new_action
+
+        def keep(new: Array, old: Array) -> Array:
+            if jnp.shape(new) != jnp.shape(old):
+                raise ValueError(
+                    f"{self._label()} returned shape {jnp.shape(new)} where {jnp.shape(old)} was "
+                    "expected. Match the shapes of default_action and the incoming memory."
+                )
+            return jnp.where(reached, new, old)
+
+        action, memory = jax.tree.map(keep, (new_action, new_memory), (action, memory))
+        return jnp.asarray(status), action, memory, [jnp.where(reached, status, SKIPPED)]
+
+    def _label(self) -> str:
+        """Short name for error messages and display."""
+        return type(self).__name__
+
+    def __init_subclass__(cls, init: bool = True, **kwargs: Any) -> None:
+        """Automatically convert subclasses into dataclasses and register them as pytrees."""
+        super().__init_subclass__(**kwargs)
+
+        # Pass init=False to inherit a hand-written constructor instead of generating one
+        dataclasses.dataclass(init=init, repr=False, eq=False)(cls)
+        _register_node_as_pytree(cls)
+
+        # Intercept the constructor to inject post-initialization freezing
+        original_constructor = cls.__init__
+        allowed = {field.name for field in dataclasses.fields(cls)}  # type: ignore[arg-type]
+
+        @functools.wraps(original_constructor)
+        def _constructor_with_freeze(self: Any, *args: Any, **kwargs: Any) -> None:
+            """Run the constructor unfrozen, then freeze."""
+
+            # Nested super().__init__() calls run plainly; the outermost call freezes
+            if type(self) is not cls:
+                original_constructor(self, *args, **kwargs)
+                return
+            original_constructor(self, *args, **kwargs)
+            # Unannotated attributes would silently vanish on the first unflatten
+            undeclared = vars(self).keys() - allowed
+            if undeclared:
+                raise AttributeError(f"Unannotated field(s) {sorted(undeclared)} in __init__")
+            object.__setattr__(self, "_frozen", True)
+
+        cls.__init__ = _constructor_with_freeze
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        """Allow attribute assignment only during initialization."""
+        if getattr(self, "_frozen", False):
+            raise AttributeError(
+                f"Cannot set attribute '{name}', {type(self).__name__} is frozen after __init__"
+            )
+        object.__setattr__(self, name, value)
+
+
+@jtu.register_dataclass
+@dataclasses.dataclass(frozen=True, repr=False, eq=False)
+class Tree:
+    """A behaviour tree: a root node and the action returned when no action node is reached.
+
+    >>> tree = Tree(
+    ...     Selector(
+    ...         Sequence(charging, go_to_charger),
+    ...         go_to_target,
+    ...     ),
+    ...     default_action=jnp.zeros(2),
+    ... )
+    >>> action, memory = tree.tick(obs, memory)
+    >>> action, memory = jax.vmap(tree.tick)(obs, memory)  # batched
+    """
+
+    root: Node
+    default_action: PyTree
+
+    def tick(
+        self, obs: PyTree, memory: PyTree, *, key: PRNGKey | None = None
+    ) -> tuple[PyTree, PyTree]:
+        """Select an action and update memory. `key` is needed only by stochastic nodes.
+
+        >>> action, memory = tree.tick(obs, memory)
+        """
+        _, action, memory, _ = self.root._tick(obs, memory, self.default_action, True, key)
+        return action, memory

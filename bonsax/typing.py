@@ -4,8 +4,6 @@ from typing import (
     Annotated as Bool,
     Annotated as Float,
     Annotated as Int,
-    Annotated as Int8,
-    Annotated as Shaped,
     Any,
     TypeAlias,
 )
@@ -17,10 +15,8 @@ __all__ = [
     "Bool",
     "Float",
     "Int",
-    "Int8",
     "PRNGKey",
     "PyTree",
-    "Shaped",
 ]
 
 PRNGKey: TypeAlias = Array

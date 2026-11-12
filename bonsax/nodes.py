@@ -1,0 +1,168 @@
+"""Built-in behaviour tree nodes.
+
+Leaves:
+    condition  Succeeds when a function returns true.
+    action     Produces an action from a function.
+    write      Updates memory from a function.
+
+Composites:
+    Sequence   Ticks children in order until one does not succeed.
+    Selector   Ticks children in order until one does not fail.
+
+Decorators:
+    Invert     Swaps the success and failure of its child.
+
+Leaf functions take `(obs, memory)`, plus `key` if they declare it.
+"""
+
+from collections.abc import Callable
+import jax
+import jax.numpy as jnp
+
+from .tree import FAILURE, SKIPPED, SUCCESS, Node, _call
+from .typing import Array, Bool, Int, PRNGKey, PyTree
+
+
+class _Leaf(Node):
+    """A node that wraps a function."""
+
+    fn: Callable
+
+    def _label(self) -> str:
+        return self.fn.__name__
+
+
+class Condition(_Leaf):
+    """Succeed when `fn(obs, memory)` is true, fail otherwise.
+
+    >>> @condition
+    ... def battery_low(obs, memory):
+    ...     return obs.battery < 0.2
+    """
+
+    def tick(
+        self, obs: PyTree, memory: PyTree, *, key: PRNGKey | None = None
+    ) -> tuple[Int[Array, ""] | int, PyTree | None, PyTree]:
+
+        passed = _call(self.fn, obs, memory, key)
+
+        return jnp.where(passed, SUCCESS, FAILURE), None, memory
+
+
+class Action(_Leaf):
+    """Produce the action `fn(obs, memory)` and succeed.
+
+    >>> @action
+    ... def go_to_charger(obs, memory):
+    ...     return obs.charger - obs.position
+    """
+
+    def tick(
+        self, obs: PyTree, memory: PyTree, *, key: PRNGKey | None = None
+    ) -> tuple[Int[Array, ""] | int, PyTree | None, PyTree]:
+
+        return SUCCESS, _call(self.fn, obs, memory, key), memory
+
+
+class Write(_Leaf):
+    """Replace memory with `fn(obs, memory)` and succeed.
+
+    >>> @write
+    ... def start_charging(obs, memory):
+    ...     return memory._replace(charging=True)
+    """
+
+    def tick(
+        self, obs: PyTree, memory: PyTree, *, key: PRNGKey | None = None
+    ) -> tuple[Int[Array, ""] | int, PyTree | None, PyTree]:
+
+        return SUCCESS, None, _call(self.fn, obs, memory, key)
+
+
+condition = Condition
+action = Action
+write = Write
+
+
+class _Composite(Node):
+    """Ticks children in order while each returns the `proceed` status."""
+
+    children: tuple[Node, ...]
+    proceed = SUCCESS
+
+    def __init__(self, *children: Node) -> None:
+
+        functions = [child for child in children if not isinstance(child, Node)]
+        if functions:
+            raise TypeError(
+                f"{type(self).__name__} children must be nodes, got {functions}. "
+                "Wrap functions with condition, action or write."
+            )
+
+        self.children = children
+
+    def _tick(
+        self,
+        obs: PyTree,
+        memory: PyTree,
+        action: PyTree,
+        reached: Bool[Array, ""] | bool,
+        key: PRNGKey | None,
+    ) -> tuple[Int[Array, ""], PyTree, PyTree, list[Int[Array, ""]]]:
+
+        entered = reached
+        status = jnp.asarray(self.proceed)
+        statuses = []
+
+        for i, child in enumerate(self.children):
+            child_key = None if key is None else jax.random.fold_in(key, i)
+            child_status, action, memory, child_statuses = child._tick(
+                obs, memory, action, reached, child_key
+            )
+            # The composite reports the status of the last child it reached
+            status = jnp.where(reached, child_status, status)
+            reached = reached & (child_status == self.proceed)
+            statuses += child_statuses
+
+        return status, action, memory, [jnp.where(entered, status, SKIPPED), *statuses]
+
+
+class Sequence(_Composite, init=False):
+    """Tick children in order until one does not succeed. Succeeds if all do.
+
+    >>> recharge = Sequence(battery_low, go_to_charger)
+    """
+
+    proceed = SUCCESS
+
+
+class Selector(_Composite, init=False):
+    """Tick children in order until one does not fail. Fails if all do.
+
+    >>> behaviour = Selector(recharge, collect_gems, idle)
+    """
+
+    proceed = FAILURE
+
+
+class Invert(Node):
+    """Swap the success and failure of a child. Other statuses pass through.
+
+    >>> has_target = Invert(target_collected)
+    """
+
+    child: Node
+
+    def _tick(
+        self,
+        obs: PyTree,
+        memory: PyTree,
+        action: PyTree,
+        reached: Bool[Array, ""] | bool,
+        key: PRNGKey | None,
+    ) -> tuple[Int[Array, ""], PyTree, PyTree, list[Int[Array, ""]]]:
+
+        status, action, memory, statuses = self.child._tick(obs, memory, action, reached, key)
+        status = jnp.select([status == SUCCESS, status == FAILURE], [FAILURE, SUCCESS], status)
+
+        return status, action, memory, [jnp.where(reached, status, SKIPPED), *statuses]
