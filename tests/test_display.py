@@ -10,6 +10,8 @@ from bonsax import (
     Decorator,
     Invert,
     Node,
+    Parallel,
+    RandomSelector,
     Selector,
     Sequence,
     Tree,
@@ -102,17 +104,19 @@ class TestWalk:
 
 
 class TestChip:
-    def test_first_and_last_composite(self):
-        """The first and last built-in composites take the two ends of the hue range."""
+    def test_builtin_composites(self):
+        """Built-in composites are spaced along the hue range in the order they are defined."""
         assert "48;2;255;89;89m" in _chip(Sequence())
-        assert "48;2;255;255;89m" in _chip(Selector())
+        assert "48;2;255;144;89m" in _chip(Selector())
+        assert "48;2;255;200;89m" in _chip(RandomSelector())
+        assert "48;2;255;255;89m" in _chip(Parallel())
 
     def test_new_composite_respaces(self, monkeypatch):
         """Adding composites spreads every colour evenly along the same hue range."""
-        monkeypatch.setattr(display, "_COMPOSITES", [Sequence, Selector, Priority, RoundRobin])
+        monkeypatch.setattr(display, "_COMPOSITES", [Sequence, Selector, Priority])
 
-        assert "48;2;255;144;89m" in _chip(Selector())
-        assert "48;2;255;255;89m" in _chip(RoundRobin())
+        assert "48;2;255;172;89m" in _chip(Selector())
+        assert "48;2;255;255;89m" in _chip(Priority())
 
     def test_user_composite(self):
         """A user-defined composite takes a paler colour fixed by its name, whatever it holds."""

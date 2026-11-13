@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en" class="bx">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bonsax tree</title>
+<style>
+  html { background: var(--bg); color: var(--ink); }
+  body { margin: 0 auto; padding: 18px; max-width: 1200px; position: relative; }
+  svg.bx { display: block; width: 100%; height: auto; max-height: 72vh; cursor: grab; touch-action: none; }
+  svg.bx:active { cursor: grabbing; }
+  .bar { display: flex; align-items: center; gap: 10px; margin: 10px 0; color: var(--muted); }
+  input[type=range] { accent-color: var(--ink); }
+  button { font: inherit; color: var(--ink); background: none; border: 1px solid var(--line);
+    border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+  button:hover, button.on { border-color: var(--ink); }
+  .panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
+  section { background: var(--panel); border-radius: 8px; padding: 10px 12px; }
+  h3 { margin: 0 0 6px; font: inherit; color: var(--muted); }
+  .row { display: flex; gap: 12px; padding: 2px 0; }
+  .row .k { color: var(--muted); min-width: 90px; }
+  .row.changed .v { border-bottom: 1px solid var(--ink); }
+  #tip { position: absolute; display: none; background: var(--ink); color: var(--bg); padding: 5px 9px;
+    border-radius: 6px; pointer-events: none; white-space: nowrap; transform: translateX(-50%); line-height: 1.5; }
+  [hidden] { display: none; }
+</style>
+
+<div class="bar" style="margin-top: 0">
+  <span style="flex: 1"></span>
+  <button id="fit">Fit</button>
+  <button id="dark">Dark</button>
+  <button id="light">Light</button>
+</div>
+
+{{svg}}
+
+<div class="bar" id="replay" hidden>
+  <button id="play">Play</button>
+  <input id="step" type="range" min="0" step="1" style="flex: 1" aria-label="Position in the tick">
+  <span>speed</span>
+  <input id="speed" type="range" min="0.25" max="2" step="0.25" value="0.5" style="width: 100px" aria-label="Replay speed">
+  <span id="pace" style="min-width: 40px">0.5×</span>
+</div>
+<div class="panels">{{panels}}</div>
+<div id="tip"></div>
+
+<script>
+(function () {
+const data = {{data}};
+const svg = document.querySelector("svg.bx");
+const count = data.parents.length;
+const node = i => document.getElementById("n" + i);
+const edge = i => document.getElementById("e" + i);
+const tip = document.getElementById("tip");
+let at = -1, last = -1, hovered = -1;
+
+// Theme: follows the system until a button picks one
+const darkButton = document.getElementById("dark"), lightButton = document.getElementById("light");
+function theme(dark) {
+  for (const el of document.querySelectorAll(".bx")) {
+    el.classList.toggle("dark", dark);
+    el.classList.toggle("light", !dark);
+  }
+  darkButton.classList.toggle("on", dark);
+  lightButton.classList.toggle("on", !dark);
+}
+darkButton.onclick = () => theme(true);
+lightButton.onclick = () => theme(false);
+const system = matchMedia("(prefers-color-scheme: dark)").matches;
+darkButton.classList.toggle("on", system);
+lightButton.classList.toggle("on", !system);
+
+// The tree is drawn at its own size where it fits. A wider tree opens on its root, at full height
+const box = svg.viewBox.baseVal;
+const home = [box.x, box.y, box.width, box.height];
+svg.style.height = `min(72vh, ${box.height}px)`;
+const tall = svg.clientHeight || box.height;
+const visible = svg.clientWidth * box.height / tall;
+if (visible < box.width) {
+  const rect = node(0).querySelector("rect");
+  const centre = +rect.getAttribute("x") + rect.getAttribute("width") / 2;
+  box.x = Math.max(0, Math.min(box.width - visible, centre - visible / 2));
+  box.width = visible;
+}
+
+// Pan by dragging, zoom with the wheel, and fit the whole tree again with the button
+svg.addEventListener("wheel", event => {
+  event.preventDefault();
+  const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(svg.getScreenCTM().inverse());
+  const scale = event.deltaY > 0 ? 1.1 : 1 / 1.1;
+  box.x = point.x - (point.x - box.x) * scale;
+  box.y = point.y - (point.y - box.y) * scale;
+  box.width *= scale;
+  box.height *= scale;
+}, { passive: false });
+svg.addEventListener("pointerdown", event => svg.setPointerCapture(event.pointerId));
+svg.addEventListener("pointermove", event => {
+  if (!svg.hasPointerCapture(event.pointerId)) return;
+  const matrix = svg.getScreenCTM();
+  box.x -= event.movementX / matrix.a;
+  box.y -= event.movementY / matrix.d;
+});
+document.getElementById("fit").onclick = () => [box.x, box.y, box.width, box.height] = home;
+
+// Hovering a node names it, its family and where it stands in the tick
+const skipped = i => data.statuses && data.statuses[i] === data.skipped;
+let arrived = [], left = [], faded = [];
+function state(i) {
+  if (!data.statuses) return "";
+  if (skipped(i)) return faded[i] <= at ? "skipped" : "not visited yet";
+  return left[i] <= at ? data.words[data.statuses[i]] : arrived[i] <= at ? "visiting" : "not visited yet";
+}
+function showTip() {
+  if (hovered < 0) return;
+  const page = document.body.getBoundingClientRect();
+  const rect = node(hovered).querySelector("rect").getBoundingClientRect();
+  const status = state(hovered);
+  tip.textContent = "";
+  tip.append(data.names[hovered], document.createElement("br"), data.families[hovered] + (status ? " · " + status : ""));
+  tip.style.left = rect.left + rect.width / 2 - page.left + "px";
+  tip.style.top = rect.bottom - page.top + 10 + "px";
+  tip.style.display = "block";
+}
+for (let i = 0; i < count; i++) {
+  node(i).querySelector("title").remove();
+  node(i).onmouseenter = () => { hovered = i; showTip(); };
+  node(i).onmouseleave = () => { hovered = -1; tip.style.display = "none"; };
+}
+
+if (data.statuses) {
+  const children = Array.from({ length: count }, () => []);
+  data.parents.forEach((parent, i) => parent >= 0 && children[parent].push(i));
+
+  // The tick as a list of steps: arrive at a node, visit the children it reached, then leave it
+  const steps = [];
+  (function visit(i) {
+    arrived[i] = steps.length;
+    steps.push([i, false]);
+    children[i].filter(c => !skipped(c)).forEach(visit);
+    left[i] = steps.length;
+    steps.push([i, true]);
+  })(0);
+  // A skipped node fades once the nearest node above it that was reached has finished
+  for (let i = 1; i < count; i++) {
+    if (skipped(i)) faded[i] = skipped(data.parents[i]) ? faded[data.parents[i]] : left[data.parents[i]];
+  }
+  last = at = steps.length - 1;
+
+  const NS = "http://www.w3.org/2000/svg";
+  const dot = svg.appendChild(document.createElementNS(NS, "g"));
+  dot.setAttribute("pointer-events", "none");
+  for (const [radius, opacity] of [[10, 0.2], [4.5, 1]]) {
+    const circle = dot.appendChild(document.createElementNS(NS, "circle"));
+    circle.setAttribute("r", radius);
+    circle.setAttribute("fill", "var(--ink)");
+    circle.setAttribute("opacity", opacity);
+  }
+  const place = point => dot.setAttribute("transform", `translate(${point.x} ${point.y})`);
+
+  const slider = document.getElementById("step"), play = document.getElementById("play");
+  const speed = document.getElementById("speed");
+  slider.max = steps.length;
+  document.getElementById("replay").hidden = false;
+  let timer = null, frame = null;
+
+  // Draw the tick as it stands after step `at`, leaving the dot alone while it is gliding
+  function draw(moveDot = true) {
+    const [current, leaving] = at < 0 ? [-1, false] : steps[at];
+    const focus = leaving && current > 0 ? data.parents[current] : current;
+    for (let i = 0; i < count; i++) {
+      const classes = node(i).classList, done = !skipped(i) && left[i] <= at;
+      classes.toggle("done", done);
+      classes.toggle("skipped", skipped(i) && faded[i] <= at);
+      classes.toggle("at", i === focus && at < last);
+      // One caption: a leaf shows its kind until it finishes, then its status takes the slot
+      node(i).querySelector(".cap").textContent = done ? data.words[data.statuses[i]] : data.kinds[i];
+      if (i) {
+        edge(i).classList.toggle("walked", !skipped(i) && arrived[i] <= at);
+        edge(i).classList.toggle("skipped", skipped(i) && faded[i] <= at);
+      }
+    }
+    dot.style.display = at < 0 || at === last ? "none" : "";
+    if (moveDot && at >= 0) {
+      const path = current ? edge(current) : null, rect = node(0).querySelector("rect");
+      place(path
+        ? path.getPointAtLength(leaving ? 0 : path.getTotalLength())
+        : { x: +rect.getAttribute("x") + rect.getAttribute("width") / 2, y: +rect.getAttribute("y") });
+    }
+    slider.value = at + 1;
+    showTip();
+  }
+
+  function stop() {
+    clearTimeout(timer);
+    cancelAnimationFrame(frame);
+    timer = null;
+    play.textContent = "Play";
+  }
+
+  // Advance one step, easing the dot along the branch it crosses
+  function advance() {
+    if (at >= last) return stop();
+    at++;
+    const [current, leaving] = steps[at];
+    const path = current ? edge(current) : null;
+    if (!path || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      draw();
+      timer = setTimeout(advance, 350 / speed.value);
+      return;
+    }
+    if (leaving) draw(false);
+    dot.style.display = "";
+    const length = path.getTotalLength(), began = performance.now(), duration = 380 / speed.value;
+    (function glide(now) {
+      const t = Math.max(0, Math.min(1, (now - began) / duration));
+      const eased = t < 0.5 ? 2 * t * t : 1 - (2 - 2 * t) ** 2 / 2;
+      place(path.getPointAtLength(length * (leaving ? 1 - eased : eased)));
+      if (t < 1) return frame = requestAnimationFrame(glide);
+      if (!leaving) draw();
+      timer = setTimeout(advance, (leaving ? 120 : 260) / speed.value);
+    })(began);
+  }
+
+  play.onclick = () => {
+    if (timer) return stop();
+    if (at >= last) at = -1;
+    play.textContent = "Pause";
+    timer = 1;
+    advance();
+  };
+  slider.oninput = () => { stop(); at = +slider.value - 1; draw(); };
+  speed.oninput = () => document.getElementById("pace").textContent = +speed.value + "×";
+  draw();
+}
+})();
+</script>
+</html>

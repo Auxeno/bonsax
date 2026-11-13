@@ -1,8 +1,9 @@
 """Terminal rendering of trees, behind `print(tree)`.
 
 Functions:
-    walk    List a tree's nodes depth first, for printing and plotting.
-    render  Draw a tree as indented branch lines.
+    walk        List a tree's nodes depth first, for printing and plotting.
+    render      Draw a tree as indented branch lines.
+    background  Give the colour behind a node's name, for printing and plotting.
 
 A node is styled by its family: `Leaf`, `Composite` or `Decorator`.
 Built-in composites are coloured in the order `nodes.py` defines them, so a new one recolours all.
@@ -15,10 +16,10 @@ import sys
 import zlib
 
 from . import nodes
-from .nodes import Composite, Decorator, Invert, Leaf, Selector, Sequence
+from .nodes import Composite, Decorator, Invert, Leaf, Parallel, RandomSelector, Selector, Sequence
 from .tree import Node, Tree
 
-_SYMBOLS = {Sequence: "→ ", Selector: "? ", Invert: "! "}
+_SYMBOLS = {Sequence: "→ ", Selector: "? ", RandomSelector: "~ ", Parallel: "⇉ ", Invert: "! "}
 
 # Built-in composites in definition order, which is the order their colours are spaced
 _COMPOSITES: list[type] = [
@@ -31,35 +32,45 @@ _COMPOSITES: list[type] = [
 _HUES, _SATURATION, _CUSTOM_SATURATION = (0.0, 60.0), 0.65, 0.3
 _INK = "\x1b[38;2;30;30;30m"
 _GREY = "\x1b[38;2;150;150;150m"
-_DECORATOR = f"\x1b[48;2;230;230;230m{_INK}"
-_CUSTOM_DECORATOR = f"\x1b[48;2;192;204;240m{_INK}"
+_DECORATOR, _CUSTOM_DECORATOR = (230, 230, 230), (192, 204, 240)
 _BOLD = "\x1b[1m"
 
 
-def _background(position: float, saturation: float) -> str:
-    """Return the ANSI codes for a chip `position` of the way from the first hue to the last."""
+def background(node: Node | Tree) -> tuple[int, int, int] | None:
+    """Return the RGB behind a composite's or decorator's name, or None for other nodes.
+
+    >>> background(Sequence())
+    (255, 89, 89)
+    """
+    kind = type(node)
+    if isinstance(node, Decorator):
+        return _DECORATOR if kind.__module__ == nodes.__name__ else _CUSTOM_DECORATOR
+    if not isinstance(node, Composite):
+        return None
+
+    # Built-in composites are evenly spaced along the hues
+    position, saturation = 0.0, _SATURATION
+    if kind in _COMPOSITES:
+        position = _COMPOSITES.index(kind) / max(len(_COMPOSITES) - 1, 1)
+    else:
+        # A user-defined composite takes a paler hue hashed from its class name
+        position, saturation = zlib.crc32(kind.__name__.encode()) % 1024 / 1023, _CUSTOM_SATURATION
+
     hue = (_HUES[0] + (_HUES[1] - _HUES[0]) * position) / 360
     red, green, blue = (round(c * 255) for c in colorsys.hsv_to_rgb(hue, saturation, 1.0))
 
-    return f"\x1b[48;2;{red};{green};{blue}m{_INK}"
+    return red, green, blue
 
 
 def _chip(node: Node | Tree) -> str:
     """Return the ANSI style for a node's name, from its family and whether it is built in."""
-    kind = type(node)
     if isinstance(node, Tree):
         return _BOLD
-    if kind in _COMPOSITES:
-        # Built-in composites are evenly spaced along the hues
-        return _background(_COMPOSITES.index(kind) / max(len(_COMPOSITES) - 1, 1), _SATURATION)
-    if isinstance(node, Composite):
-        # A user-defined composite takes a paler hue hashed from its class name
-        position = zlib.crc32(kind.__name__.encode()) % 1024 / 1023
-        return _background(position, _CUSTOM_SATURATION)
-    if isinstance(node, Decorator):
-        return _DECORATOR if kind.__module__ == nodes.__name__ else _CUSTOM_DECORATOR
+    rgb = background(node)
+    if rgb is None:
+        return ""
 
-    return ""
+    return f"\x1b[48;2;{rgb[0]};{rgb[1]};{rgb[2]}m{_INK}"
 
 
 def _color(text: str, code: str) -> str:

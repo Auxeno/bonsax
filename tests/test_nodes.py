@@ -1,12 +1,17 @@
+from typing import NamedTuple
+
 import jax
 import jax.numpy as jnp
 import numpy.testing as npt
 import pytest
 
+from bonsax.typing import Array
+
 from bonsax import (
     Action,
     Composite,
     Condition,
+    Cooldown,
     Decorator,
     FAILURE,
     RUNNING,
@@ -14,8 +19,12 @@ from bonsax import (
     SUCCESS,
     Invert,
     Node,
+    Parallel,
+    RandomSelector,
+    Repeat,
     Selector,
     Sequence,
+    Timeout,
     Tree,
     Write,
 )
@@ -104,6 +113,31 @@ class TestAction:
 
         with pytest.raises(ValueError, match=r"vector returned shape \(2,\)"):
             tick(Action(vector), 0.0)
+
+
+class TestActionUntil:
+    def test_runs_until_condition(self):
+        """An action with `until` stays running, still producing its action, while it is false."""
+        status, action, _, _ = tick(Action(double, until=is_positive), -3.0)
+
+        assert status == RUNNING
+        npt.assert_allclose(action, -6.0)
+
+    def test_succeeds_when_condition_holds(self):
+        """An action with `until` succeeds once the condition is true."""
+        status, action, _, _ = tick(Action(double, until=is_positive), 3.0)
+
+        assert status == SUCCESS
+        npt.assert_allclose(action, 6.0)
+
+    def test_running_stops_sequence(self):
+        """A running action ends its sequence, so later children wait."""
+        status, _, memory, _ = tick(
+            Sequence(Action(double, until=is_positive), Write(increment)), -3.0
+        )
+
+        assert status == RUNNING
+        assert memory == 0
 
 
 class TestWrite:
@@ -199,6 +233,97 @@ class TestSelector:
         assert status == FAILURE
 
 
+class TestRandomSelector:
+    def test_needs_key(self):
+        """A random selector ticked without a key raises with the fix."""
+        with pytest.raises(ValueError, match="RandomSelector needs a random key"):
+            tick(RandomSelector(Action(double)), 1.0)
+
+    def test_skips_failed_children(self, key):
+        """A failed child is never chosen."""
+        status, action, _, _ = tick(
+            RandomSelector(Condition(is_positive), Action(negate)), -3.0, key=key
+        )
+
+        assert status == SUCCESS
+        npt.assert_allclose(action, 3.0)
+
+    def test_all_fail(self, key):
+        """A random selector whose children all fail fails and changes nothing."""
+        node = RandomSelector(
+            Condition(is_positive), Sequence(Write(increment), Condition(is_positive))
+        )
+        status, action, memory, _ = tick(node, -3.0, key=key)
+
+        assert status == FAILURE
+        assert action == 0.0
+        assert memory == 0
+
+    def test_empty(self, key):
+        """A random selector with no children fails."""
+        status, _, _, _ = tick(RandomSelector(), 0.0, key=key)
+
+        assert status == FAILURE
+
+    def test_keeps_only_chosen_memory(self, key):
+        """Only the chosen child's memory writes are kept."""
+        _, _, memory, _ = tick(RandomSelector(Write(increment), Write(increment)), 0.0, key=key)
+
+        assert memory == 1
+
+    def test_samples_every_child(self):
+        """With no logits, each child that does not fail is chosen about equally often."""
+        node = RandomSelector(Action(double), Action(negate))
+        keys = jax.random.split(jax.random.key(0), 400)
+
+        _, action, _, _ = jax.vmap(lambda key: tick(node, 1.0, key=key))(keys)
+
+        assert 0.4 < (action == 2.0).mean() < 0.6
+
+    def test_logits(self, key):
+        """Logits weight the choice, and minus infinity rules a child out."""
+        node = RandomSelector(Action(double), Action(negate), logits=jnp.array([-jnp.inf, 0.0]))
+        keys = jax.random.split(key, 50)
+
+        _, action, _, _ = jax.vmap(lambda key: tick(node, 1.0, key=key))(keys)
+
+        npt.assert_allclose(action, -1.0)
+
+    def test_logits_function(self, key):
+        """Logits can be a function of the observation and memory."""
+
+        def prefer_by_sign(obs, memory):
+            return jnp.where(obs > 0, jnp.array([0.0, -jnp.inf]), jnp.array([-jnp.inf, 0.0]))
+
+        node = RandomSelector(Action(double), Action(negate), logits=prefer_by_sign)
+
+        _, doubled, _, _ = tick(node, 1.0, key=key)
+        _, negated, _, _ = tick(node, -1.0, key=key)
+
+        npt.assert_allclose(doubled, 2.0)
+        npt.assert_allclose(negated, 1.0)
+
+    def test_statuses(self, key):
+        """Failed children report failure, the chosen child its status, and the rest are skipped."""
+        node = RandomSelector(
+            Condition(is_positive),
+            Action(double),
+            Action(negate),
+            logits=jnp.array([0.0, -jnp.inf, 0.0]),
+        )
+        _, _, _, statuses = tick(node, -1.0, key=key)
+
+        npt.assert_array_equal(jnp.stack(statuses), [SUCCESS, FAILURE, SKIPPED, SUCCESS])
+
+    def test_jit(self, key):
+        """A tree with a random selector jits and takes its key through `select`."""
+        tree = Tree(RandomSelector(Action(double), Action(negate)), default_action=jnp.zeros(()))
+
+        action, _ = jax.jit(tree.select)(jnp.array(1.0), jnp.array(0), key=key)
+
+        assert action in (2.0, -1.0)
+
+
 class TestInvert:
     def test_swaps_success_and_failure(self):
         """Success becomes failure and failure becomes success."""
@@ -278,3 +403,189 @@ class TestNesting:
 
         npt.assert_allclose(taken, 6.0)
         npt.assert_allclose(fallback, 3.0)
+
+
+class Memory(NamedTuple):
+    timer: Array
+    hits: Array
+
+
+def hit(obs, memory):
+    return memory._replace(hits=memory.hits + 1)
+
+
+def never(obs, memory):
+    return False
+
+
+def run(node, reached, *, obs=1.0, key=None):
+    """Visit a node once per entry of `reached`, carrying memory, and return statuses and memory."""
+    memory = Memory(timer=jnp.array(0), hits=jnp.array(0))
+    statuses = []
+    for i, is_reached in enumerate(reached):
+        tick_key = None if key is None else jax.random.fold_in(key, i)
+        status, _, memory, _ = node.visit(
+            jnp.asarray(obs), memory, jnp.zeros(()), is_reached, tick_key
+        )
+        statuses.append(int(status))
+    return statuses, memory
+
+
+class TestParallel:
+    def test_all_succeed(self):
+        """A parallel whose children all succeed succeeds, keeping every child's results."""
+        status, action, memory, _ = tick(Parallel(Write(increment), Action(double)), 3.0)
+
+        assert status == SUCCESS
+        assert memory == 1
+        npt.assert_allclose(action, 6.0)
+
+    def test_failure_does_not_stop_others(self):
+        """A parallel with a failing child fails, but still ticks the children after it."""
+        status, _, memory, statuses = tick(Parallel(Condition(is_positive), Write(increment)), -1.0)
+
+        assert status == FAILURE
+        assert memory == 1
+        npt.assert_array_equal(jnp.stack(statuses), [FAILURE, FAILURE, SUCCESS])
+
+    def test_running(self):
+        """A parallel with a running child and no failure is running."""
+        status, _, _, _ = tick(Parallel(Action(double), Running()), 1.0)
+
+        assert status == RUNNING
+
+    def test_failure_beats_running(self):
+        """A parallel with both a running and a failing child fails."""
+        status, _, _, _ = tick(Parallel(Running(), Condition(is_positive)), -1.0)
+
+        assert status == FAILURE
+
+    def test_empty(self):
+        """A parallel with no children succeeds."""
+        status, _, _, _ = tick(Parallel(), 0.0)
+
+        assert status == SUCCESS
+
+
+class TestCooldown:
+    def test_blocks_after_success(self):
+        """A cooldown fails for `steps` ticks after its child succeeds, then lets it run again."""
+        statuses, memory = run(Cooldown(Write(hit), steps=2, counter="timer"), [True] * 7)
+
+        assert statuses == [SUCCESS, FAILURE, FAILURE, SUCCESS, FAILURE, FAILURE, SUCCESS]
+        assert memory.hits == 3
+
+    def test_counts_while_not_reached(self):
+        """By default the cooldown keeps counting down on ticks where it is not reached."""
+        node = Cooldown(Write(hit), steps=2, counter="timer")
+
+        statuses, memory = run(node, [True, False, False, True])
+
+        assert statuses[-1] == SUCCESS
+        assert memory.hits == 2
+
+    def test_only_when_reached(self):
+        """With `only_when_reached`, ticks where the cooldown is not reached do not count."""
+        node = Cooldown(Write(hit), steps=2, counter="timer", only_when_reached=True)
+
+        statuses, memory = run(node, [True, False, False, True])
+
+        assert statuses[-1] == FAILURE
+        assert memory.hits == 1
+
+    def test_counts_inside_random_selector(self, key):
+        """A cooldown that a random selector does not choose still counts down."""
+        node = RandomSelector(Cooldown(Write(hit), steps=2, counter="timer"), Action(double))
+
+        _, memory = run(node, [True] * 30, key=key)
+
+        assert memory.hits > 1
+
+    def test_no_cooldown_after_failure(self):
+        """A child that fails does not start the cooldown."""
+        node = Cooldown(Condition(is_positive), steps=2, counter="timer")
+
+        _, memory = run(node, [True], obs=-1.0)
+
+        assert memory.timer == 0
+
+    def test_dict_memory(self):
+        """The counter can be a key of a dict memory."""
+        node = Cooldown(Action(double), steps=2, counter="timer")
+
+        _, _, memory, _ = node.visit(
+            jnp.array(1.0), {"timer": jnp.array(0)}, jnp.zeros(()), True, None
+        )
+
+        assert memory["timer"] == 2
+
+    def test_missing_field(self):
+        """A counter that is not a field of memory raises with the fix."""
+        with pytest.raises(ValueError, match="Cooldown counter 'timer' is not a field of memory"):
+            tick(Cooldown(Action(double), steps=2, counter="timer"), 1.0)
+
+    def test_scan(self):
+        """In a jitted rollout a blocked cooldown fails, so its selector takes the next branch."""
+        tree = Tree(
+            Selector(Cooldown(Action(double), steps=2, counter="timer"), Action(negate)),
+            default_action=jnp.zeros(()),
+        )
+
+        def step(memory, _):
+            action, memory = tree.select(jnp.array(1.0), memory)
+            return memory, action
+
+        memory = Memory(timer=jnp.array(0), hits=jnp.array(0))
+        _, actions = jax.jit(lambda m: jax.lax.scan(step, m, length=6))(memory)
+
+        npt.assert_allclose(actions, [2.0, -1.0, -1.0, 2.0, -1.0, -1.0])
+
+
+class TestTimeout:
+    def test_fails_long_running_child(self):
+        """A child that runs for `steps` ticks in a row fails on the next, then may start again."""
+        node = Timeout(Action(double, until=never), steps=2, counter="timer")
+
+        statuses, _ = run(node, [True] * 5)
+
+        assert statuses == [RUNNING, RUNNING, FAILURE, RUNNING, RUNNING]
+
+    def test_resets_when_not_reached(self):
+        """A tick where the timeout is not reached restarts its count."""
+        node = Timeout(Action(double, until=never), steps=2, counter="timer")
+
+        statuses, _ = run(node, [True, False, True, True, True])
+
+        assert statuses[2:] == [RUNNING, RUNNING, FAILURE]
+
+    def test_passes_through_finished_child(self):
+        """A child that finishes in time keeps its status and leaves the count at zero."""
+        statuses, memory = run(Timeout(Action(double), steps=2, counter="timer"), [True])
+
+        assert statuses == [SUCCESS]
+        assert memory.timer == 0
+
+
+class TestRepeat:
+    def test_succeeds_after_enough_successes(self):
+        """A repeat is running until its child has succeeded `times` times, then starts again."""
+        statuses, memory = run(Repeat(Write(hit), times=3, counter="timer"), [True] * 4)
+
+        assert statuses == [RUNNING, RUNNING, SUCCESS, RUNNING]
+        assert memory.hits == 4
+
+    def test_child_failure_fails_and_restarts(self):
+        """A failing child fails the repeat and clears its count."""
+        node = Repeat(Condition(is_positive), times=3, counter="timer")
+        memory = Memory(timer=jnp.array(2), hits=jnp.array(0))
+
+        status, _, memory, _ = node.visit(jnp.array(-1.0), memory, jnp.zeros(()), True, None)
+
+        assert status == FAILURE
+        assert memory.timer == 0
+
+    def test_holds_count_when_not_reached(self):
+        """Ticks where the repeat is not reached neither add to nor clear its count."""
+        statuses, _ = run(Repeat(Write(hit), times=2, counter="timer"), [True, False, True])
+
+        assert statuses[-1] == SUCCESS
