@@ -12,6 +12,9 @@ Composites:
 Decorators:
     Invert     Swaps the success and failure of its child.
 
+Bases:
+    Composite  Holds ordered children. Subclass it to write a composite.
+
 Leaf functions take `(obs, memory)`, plus `key` if they declare it.
 """
 
@@ -35,13 +38,17 @@ class _Leaf(Node):
 class Condition(_Leaf):
     """Succeed when `fn(obs, memory)` is true, fail otherwise.
 
-    >>> def battery_low(obs, memory):
+    >>> def is_battery_low(obs, memory):
     ...     return obs.battery < 0.2
-    >>> node = Condition(battery_low)
+    >>> node = Condition(is_battery_low)
     """
 
     def tick(
-        self, obs: PyTree, memory: PyTree, *, key: PRNGKey | None = None
+        self,
+        obs: PyTree,
+        memory: PyTree,
+        *,
+        key: PRNGKey | None = None,
     ) -> tuple[Int[Array, ""] | int, PyTree | None, PyTree]:
 
         passed = _call(self.fn, obs, memory, key)
@@ -58,7 +65,11 @@ class Action(_Leaf):
     """
 
     def tick(
-        self, obs: PyTree, memory: PyTree, *, key: PRNGKey | None = None
+        self,
+        obs: PyTree,
+        memory: PyTree,
+        *,
+        key: PRNGKey | None = None,
     ) -> tuple[Int[Array, ""] | int, PyTree | None, PyTree]:
 
         return SUCCESS, _call(self.fn, obs, memory, key), memory
@@ -73,14 +84,28 @@ class Write(_Leaf):
     """
 
     def tick(
-        self, obs: PyTree, memory: PyTree, *, key: PRNGKey | None = None
+        self,
+        obs: PyTree,
+        memory: PyTree,
+        *,
+        key: PRNGKey | None = None,
     ) -> tuple[Int[Array, ""] | int, PyTree | None, PyTree]:
 
         return SUCCESS, None, _call(self.fn, obs, memory, key)
 
 
-class _Composite(Node):
-    """Ticks children in order while each returns the `proceed` status."""
+class Composite(Node):
+    """Base for nodes with ordered children, visited in turn while each returns `proceed`.
+
+    >>> class All(Composite, init=False):
+    ...     def visit(self, obs, memory, action, reached, key):
+    ...         statuses = []
+    ...         for child in self.children:
+    ...             _, action, memory, below = child.visit(obs, memory, action, reached, key)
+    ...             statuses += below
+    ...         status = jnp.asarray(SUCCESS)
+    ...         return status, action, memory, [jnp.where(reached, status, SKIPPED), *statuses]
+    """
 
     children: tuple[Node, ...]
     proceed = SUCCESS
@@ -96,7 +121,7 @@ class _Composite(Node):
 
         self.children = children
 
-    def _tick(
+    def visit(
         self,
         obs: PyTree,
         memory: PyTree,
@@ -111,7 +136,7 @@ class _Composite(Node):
 
         for i, child in enumerate(self.children):
             child_key = None if key is None else jax.random.fold_in(key, i)
-            child_status, action, memory, child_statuses = child._tick(
+            child_status, action, memory, child_statuses = child.visit(
                 obs, memory, action, reached, child_key
             )
             # The composite reports the status of the last child it reached
@@ -122,16 +147,16 @@ class _Composite(Node):
         return status, action, memory, [jnp.where(entered, status, SKIPPED), *statuses]
 
 
-class Sequence(_Composite, init=False):
+class Sequence(Composite, init=False):
     """Tick children in order until one does not succeed. Succeeds if all do.
 
-    >>> recharge = Sequence(Condition(battery_low), Action(go_to_charger))
+    >>> recharge = Sequence(Condition(is_battery_low), Action(go_to_charger))
     """
 
     proceed = SUCCESS
 
 
-class Selector(_Composite, init=False):
+class Selector(Composite, init=False):
     """Tick children in order until one does not fail. Fails if all do.
 
     >>> behaviour = Selector(recharge, collect_gems, idle)
@@ -143,12 +168,12 @@ class Selector(_Composite, init=False):
 class Invert(Node):
     """Swap the success and failure of a child. Other statuses pass through.
 
-    >>> has_target = Invert(Condition(target_collected))
+    >>> has_target = Invert(Condition(is_target_collected))
     """
 
     child: Node
 
-    def _tick(
+    def visit(
         self,
         obs: PyTree,
         memory: PyTree,
@@ -157,7 +182,7 @@ class Invert(Node):
         key: PRNGKey | None,
     ) -> tuple[Int[Array, ""], PyTree, PyTree, list[Int[Array, ""]]]:
 
-        status, action, memory, statuses = self.child._tick(obs, memory, action, reached, key)
+        status, action, memory, statuses = self.child.visit(obs, memory, action, reached, key)
         status = jnp.select([status == SUCCESS, status == FAILURE], [FAILURE, SUCCESS], status)
 
         return status, action, memory, [jnp.where(reached, status, SKIPPED), *statuses]

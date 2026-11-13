@@ -17,7 +17,7 @@ class Scale(Node):
         return SUCCESS, self.gain * obs, memory
 
 
-def positive(obs, memory):
+def is_positive(obs, memory):
     return obs > 0
 
 
@@ -42,7 +42,9 @@ class TestNode:
 
     def test_nested_nodes_are_children(self):
         """A composite exposes the leaves of the nodes inside it."""
-        node = Sequence(Condition(positive), Scale(jnp.array(2.0)), Invert(Scale(jnp.array(3.0))))
+        node = Sequence(
+            Condition(is_positive), Scale(jnp.array(2.0)), Invert(Scale(jnp.array(3.0)))
+        )
 
         assert jax.tree.leaves(node) == [jnp.array(2.0), jnp.array(3.0)]
 
@@ -70,28 +72,30 @@ class TestNode:
             pass
 
         with pytest.raises(NotImplementedError, match="Empty must implement tick"):
-            Tree(Empty(), default_action=jnp.zeros(())).tick(jnp.array(1.0), jnp.array(0))
+            Tree(Empty(), default_action=jnp.zeros(())).select(jnp.array(1.0), jnp.array(0))
 
 
 class TestTree:
     def test_default_action(self):
         """The default action is returned when no action node is reached."""
-        tree = Tree(Sequence(Condition(positive), Action(double)), default_action=jnp.array(-1.0))
+        tree = Tree(
+            Sequence(Condition(is_positive), Action(double)), default_action=jnp.array(-1.0)
+        )
 
-        action, _ = tree.tick(jnp.array(-3.0), jnp.array(0))
+        action, _ = tree.select(jnp.array(-3.0), jnp.array(0))
 
         npt.assert_allclose(action, -1.0)
 
     def test_jit(self):
         """A jitted tick matches an eager one."""
         tree = Tree(
-            Selector(Sequence(Condition(positive), Action(double)), Scale(jnp.array(3.0))),
+            Selector(Sequence(Condition(is_positive), Action(double)), Scale(jnp.array(3.0))),
             jnp.zeros(()),
         )
         obs, memory = jnp.array(-2.0), jnp.array(0)
 
-        expected, _ = tree.tick(obs, memory)
-        result, _ = jax.jit(tree.tick)(obs, memory)
+        expected, _ = tree.select(obs, memory)
+        result, _ = jax.jit(tree.select)(obs, memory)
 
         npt.assert_allclose(result, expected)
 
@@ -99,19 +103,19 @@ class TestTree:
         """A tree passes through `jit` as an argument."""
         tree = Tree(Scale(jnp.array(3.0)), default_action=jnp.zeros(()))
 
-        result, _ = jax.jit(lambda tree, obs: tree.tick(obs, jnp.array(0)))(tree, jnp.array(2.0))
+        result, _ = jax.jit(lambda tree, obs: tree.select(obs, jnp.array(0)))(tree, jnp.array(2.0))
 
         npt.assert_allclose(result, 6.0)
 
     def test_vmap_over_obs(self):
         """Each batch element takes its own branch."""
         tree = Tree(
-            Selector(Sequence(Condition(positive), Action(double)), Scale(jnp.array(3.0))),
+            Selector(Sequence(Condition(is_positive), Action(double)), Scale(jnp.array(3.0))),
             jnp.zeros(()),
         )
         obs = jnp.array([1.0, -1.0])
 
-        result, _ = jax.vmap(tree.tick)(obs, jnp.zeros(2, dtype=int))
+        result, _ = jax.vmap(tree.select)(obs, jnp.zeros(2, dtype=int))
 
         npt.assert_allclose(result, [2.0, -3.0])
 
@@ -120,7 +124,7 @@ class TestTree:
 
         def tick(gain):
             tree = Tree(Scale(gain), default_action=jnp.zeros(()))
-            return tree.tick(jnp.array(2.0), jnp.array(0))[0]
+            return tree.select(jnp.array(2.0), jnp.array(0))[0]
 
         npt.assert_allclose(jax.vmap(tick)(jnp.arange(3.0)), [0.0, 2.0, 4.0])
 
@@ -128,8 +132,8 @@ class TestTree:
         """Gradients flow from the action to a node's parameters."""
 
         def tick(gain):
-            tree = Tree(Sequence(Condition(positive), Scale(gain)), default_action=jnp.zeros(()))
-            return tree.tick(jnp.array(2.0), jnp.array(0))[0]
+            tree = Tree(Sequence(Condition(is_positive), Scale(gain)), default_action=jnp.zeros(()))
+            return tree.select(jnp.array(2.0), jnp.array(0))[0]
 
         npt.assert_allclose(jax.grad(tick)(jnp.array(5.0)), 2.0)
 
@@ -179,15 +183,15 @@ def update_charging(obs, memory):
     return memory._replace(charging=charging)
 
 
-def charging(obs, memory):
+def is_charging(obs, memory):
     return memory.charging
 
 
-def gems_remaining(obs, memory):
+def any_gems_left(obs, memory):
     return ~obs.collected.all()
 
 
-def target_collected(obs, memory):
+def is_target_collected(obs, memory):
     return obs.collected[memory.target]
 
 
@@ -210,11 +214,11 @@ robot = Tree(
         Write(update_charging),
         Selector(
             # Recharge
-            Sequence(Condition(charging), Action(go_to_charger)),
+            Sequence(Condition(is_charging), Action(go_to_charger)),
             # Collect gems, keeping the current target until it is collected
             Sequence(
-                Condition(gems_remaining),
-                Selector(Invert(Condition(target_collected)), Write(choose_nearest_gem)),
+                Condition(any_gems_left),
+                Selector(Invert(Condition(is_target_collected)), Write(choose_nearest_gem)),
                 Action(go_to_target),
             ),
             # Park at the charger when finished
@@ -231,7 +235,7 @@ def rollout(key, num_steps=1000):
 
     def step(carry, _):
         env, memory = carry
-        action, memory = robot.tick(env, memory)
+        action, memory = robot.select(env, memory)
         env = env_step(env, action)
         return (env, memory), (env.battery, memory.charging)
 

@@ -1,11 +1,11 @@
 """Behaviour tree machinery.
 
 Classes:
-    Node   Base class for nodes. Subclasses implement `tick`.
-    Tree   Wraps a root node and ticks it for an action.
+    Node   Base class for nodes. Subclasses implement `tick`, or override `visit`.
+    Tree   Wraps a root node and selects an action from it.
 
 Statuses are the integers `SUCCESS`, `FAILURE`, `RUNNING` and `SKIPPED`.
-Every node is evaluated on every tick. Its results are kept only where it was reached.
+`Tree.select` visits every node. A node's results are kept only where it was reached.
 """
 
 import dataclasses
@@ -30,7 +30,7 @@ def _call(fn: Callable, obs: PyTree, memory: PyTree, key: PRNGKey | None) -> PyT
     if parameter is None:
         return fn(obs, memory)
     if key is None and parameter.default is inspect.Parameter.empty:
-        raise ValueError(f"{fn.__qualname__} needs a random key. Pass key=... to Tree.tick.")
+        raise ValueError(f"{fn.__qualname__} needs a random key. Pass key=... to Tree.select.")
     return fn(obs, memory, key=key)
 
 
@@ -84,12 +84,14 @@ class Node:
     """
 
     def tick(
-        self, obs: PyTree, memory: PyTree
+        self,
+        obs: PyTree,
+        memory: PyTree,
     ) -> tuple[Int[Array, ""] | int, PyTree | None, PyTree]:
         """Return `status, action, memory`. Use `None` for the action if the node has none."""
         raise NotImplementedError(f"{type(self).__name__} must implement tick")
 
-    def _tick(
+    def visit(
         self,
         obs: PyTree,
         memory: PyTree,
@@ -97,7 +99,16 @@ class Node:
         reached: Bool[Array, ""] | bool,
         key: PRNGKey | None,
     ) -> tuple[Int[Array, ""], PyTree, PyTree, list[Int[Array, ""]]]:
-        """Tick, keeping the new action and memory only where this node was reached."""
+        """Tick this node, keeping its action and memory only where `reached`, and list statuses.
+
+        >>> class ForceSuccess(Node):
+        ...     child: Node
+        ...
+        ...     def visit(self, obs, memory, action, reached, key):
+        ...         _, action, memory, below = self.child.visit(obs, memory, action, reached, key)
+        ...         status = jnp.asarray(SUCCESS)
+        ...         return status, action, memory, [jnp.where(reached, status, SKIPPED), *below]
+        """
         status, new_action, new_memory = _call(self.tick, obs, memory, key)
         new_action = action if new_action is None else new_action
 
@@ -115,6 +126,11 @@ class Node:
     def _label(self) -> str:
         """Short name for error messages and display."""
         return type(self).__name__
+
+    def __repr__(self) -> str:
+        from .display import render
+
+        return render(self)
 
     def __init_subclass__(cls, init: bool = True, **kwargs: Any) -> None:
         """Automatically convert subclasses into dataclasses and register them as pytrees."""
@@ -161,24 +177,33 @@ class Tree:
 
     >>> tree = Tree(
     ...     Selector(
-    ...         Sequence(Condition(charging), Action(go_to_charger)),
+    ...         Sequence(Condition(is_charging), Action(go_to_charger)),
     ...         Action(go_to_target),
     ...     ),
     ...     default_action=jnp.zeros(2),
     ... )
-    >>> action, memory = tree.tick(obs, memory)
-    >>> action, memory = jax.vmap(tree.tick)(obs, memory)  # batched
+    >>> action, memory = tree.select(obs, memory)
+    >>> action, memory = jax.vmap(tree.select)(obs, memory)  # batched
     """
 
     root: Node
     default_action: PyTree
 
-    def tick(
-        self, obs: PyTree, memory: PyTree, *, key: PRNGKey | None = None
+    def select(
+        self,
+        obs: PyTree,
+        memory: PyTree,
+        *,
+        key: PRNGKey | None = None,
     ) -> tuple[PyTree, PyTree]:
         """Select an action and update memory. `key` is needed only by stochastic nodes.
 
-        >>> action, memory = tree.tick(obs, memory)
+        >>> action, memory = tree.select(obs, memory)
         """
-        _, action, memory, _ = self.root._tick(obs, memory, self.default_action, True, key)
+        _, action, memory, _ = self.root.visit(obs, memory, self.default_action, True, key)
         return action, memory
+
+    def __repr__(self) -> str:
+        from .display import render
+
+        return render(self)

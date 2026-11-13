@@ -5,6 +5,7 @@ import pytest
 
 from bonsax import (
     Action,
+    Composite,
     Condition,
     FAILURE,
     RUNNING,
@@ -19,11 +20,11 @@ from bonsax import (
 )
 
 
-def positive(obs, memory):
+def is_positive(obs, memory):
     return obs > 0
 
 
-def counted(obs, memory):
+def has_counted(obs, memory):
     return memory > 0
 
 
@@ -50,25 +51,25 @@ class Running(Node):
 
 def tick(node, obs, *, key=None):
     """Tick a node from zero memory and a zero default action, returning everything."""
-    return node._tick(jnp.asarray(obs), jnp.array(0), jnp.zeros(()), True, key)
+    return node.visit(jnp.asarray(obs), jnp.array(0), jnp.zeros(()), True, key)
 
 
 class TestCondition:
     def test_true_succeeds(self):
         """A true condition succeeds."""
-        status, _, _, _ = tick(Condition(positive), 1.0)
+        status, _, _, _ = tick(Condition(is_positive), 1.0)
 
         assert status == SUCCESS
 
     def test_false_fails(self):
         """A false condition fails."""
-        status, _, _, _ = tick(Condition(positive), -1.0)
+        status, _, _, _ = tick(Condition(is_positive), -1.0)
 
         assert status == FAILURE
 
     def test_leaves_action_and_memory(self):
         """A condition changes neither the action nor memory."""
-        _, action, memory, _ = tick(Condition(positive), 1.0)
+        _, action, memory, _ = tick(Condition(is_positive), 1.0)
 
         assert action == 0.0
         assert memory == 0
@@ -117,7 +118,7 @@ class TestSequence:
     def test_all_succeed(self):
         """A sequence whose children all succeed succeeds, and the last action wins."""
         status, action, _, _ = tick(
-            Sequence(Condition(positive), Action(double), Action(negate)), 3.0
+            Sequence(Condition(is_positive), Action(double), Action(negate)), 3.0
         )
 
         assert status == SUCCESS
@@ -126,7 +127,7 @@ class TestSequence:
     def test_stops_at_failure(self):
         """Children after a failure are skipped and their writes have no effect."""
         status, action, memory, statuses = tick(
-            Sequence(Condition(positive), Write(increment), Action(double)), -3.0
+            Sequence(Condition(is_positive), Write(increment), Action(double)), -3.0
         )
 
         assert status == FAILURE
@@ -143,7 +144,7 @@ class TestSequence:
 
     def test_memory_threads_in_order(self):
         """A child sees memory written by an earlier child on the same tick."""
-        status, _, _, _ = tick(Sequence(Write(increment), Condition(counted)), 0.0)
+        status, _, _, _ = tick(Sequence(Write(increment), Condition(has_counted)), 0.0)
 
         assert status == SUCCESS
 
@@ -157,7 +158,7 @@ class TestSequence:
         """Stochastic children of one composite draw different values from one key."""
         _, first, _, _ = tick(Sequence(Action(noise)), 0.0, key=jax.random.key(0))
         _, second, _, _ = tick(
-            Sequence(Condition(positive), Action(noise)), 1.0, key=jax.random.key(0)
+            Sequence(Condition(is_positive), Action(noise)), 1.0, key=jax.random.key(0)
         )
 
         assert first != second
@@ -179,14 +180,14 @@ class TestSelector:
 
     def test_falls_through_failures(self):
         """A selector moves past failing children to the next one."""
-        status, action, _, _ = tick(Selector(Condition(positive), Action(negate)), -3.0)
+        status, action, _, _ = tick(Selector(Condition(is_positive), Action(negate)), -3.0)
 
         assert status == SUCCESS
         npt.assert_allclose(action, 3.0)
 
     def test_all_fail(self):
         """A selector whose children all fail fails."""
-        status, _, _, _ = tick(Selector(Condition(positive), Condition(positive)), -3.0)
+        status, _, _, _ = tick(Selector(Condition(is_positive), Condition(is_positive)), -3.0)
 
         assert status == FAILURE
 
@@ -200,8 +201,8 @@ class TestSelector:
 class TestInvert:
     def test_swaps_success_and_failure(self):
         """Success becomes failure and failure becomes success."""
-        succeeded, _, _, _ = tick(Invert(Condition(positive)), -1.0)
-        failed, _, _, _ = tick(Invert(Condition(positive)), 1.0)
+        succeeded, _, _, _ = tick(Invert(Condition(is_positive)), -1.0)
+        failed, _, _, _ = tick(Invert(Condition(is_positive)), 1.0)
 
         assert succeeded == SUCCESS
         assert failed == FAILURE
@@ -214,8 +215,51 @@ class TestInvert:
 
     def test_skipped_with_child(self):
         """An unreached decorator and its child are both reported as skipped."""
-        _, _, _, statuses = tick(Selector(Action(double), Invert(Condition(positive))), 1.0)
+        _, _, _, statuses = tick(Selector(Action(double), Invert(Condition(is_positive))), 1.0)
 
+        npt.assert_array_equal(jnp.stack(statuses), [SUCCESS, SUCCESS, SKIPPED, SKIPPED])
+
+
+class ForceSuccess(Node):
+    child: Node
+
+    def visit(self, obs, memory, action, reached, key):
+        _, action, memory, below = self.child.visit(obs, memory, action, reached, key)
+        status = jnp.asarray(SUCCESS)
+        return status, action, memory, [jnp.where(reached, status, SKIPPED), *below]
+
+
+class All(Composite, init=False):
+    def visit(self, obs, memory, action, reached, key):
+        statuses = []
+        for child in self.children:
+            _, action, memory, below = child.visit(obs, memory, action, reached, key)
+            statuses += below
+        status = jnp.asarray(SUCCESS)
+        return status, action, memory, [jnp.where(reached, status, SKIPPED), *statuses]
+
+
+class TestCustomNodes:
+    def test_decorator(self):
+        """A user-defined decorator overrides `visit` to change its child's status."""
+        status, _, _, statuses = tick(ForceSuccess(Condition(is_positive)), -1.0)
+
+        assert status == SUCCESS
+        npt.assert_array_equal(jnp.stack(statuses), [SUCCESS, FAILURE])
+
+    def test_composite(self):
+        """A user-defined composite visits every child, even after one fails."""
+        status, action, memory, _ = tick(All(Condition(is_positive), Write(increment)), -1.0)
+
+        assert status == SUCCESS
+        assert memory == 1
+
+    def test_skipped_inside_builtin(self):
+        """A user-defined node that is not reached keeps its results out and reports skipped."""
+        tree = Selector(Action(double), All(Write(increment)))
+        _, _, memory, statuses = tick(tree, 1.0)
+
+        assert memory == 0
         npt.assert_array_equal(jnp.stack(statuses), [SUCCESS, SUCCESS, SKIPPED, SKIPPED])
 
 
@@ -224,14 +268,14 @@ class TestNesting:
         """A failed inner sequence lets the outer selector continue."""
         tree = Tree(
             Selector(
-                Sequence(Condition(positive), Action(double)),
+                Sequence(Condition(is_positive), Action(double)),
                 Action(negate),
             ),
             default_action=jnp.zeros(()),
         )
 
-        taken, _ = tree.tick(jnp.array(3.0), jnp.array(0))
-        fallback, _ = tree.tick(jnp.array(-3.0), jnp.array(0))
+        taken, _ = tree.select(jnp.array(3.0), jnp.array(0))
+        fallback, _ = tree.select(jnp.array(-3.0), jnp.array(0))
 
         npt.assert_allclose(taken, 6.0)
         npt.assert_allclose(fallback, 3.0)
