@@ -2,8 +2,20 @@ import re
 
 import jax.numpy as jnp
 
-from bonsax import SUCCESS, Action, Condition, Invert, Node, Selector, Sequence, Tree, Write
-from bonsax import display
+from bonsax import (
+    SUCCESS,
+    Action,
+    Composite,
+    Condition,
+    Decorator,
+    Invert,
+    Node,
+    Selector,
+    Sequence,
+    Tree,
+    Write,
+    display,
+)
 from bonsax.display import _chip, walk
 from bonsax.typing import Array
 
@@ -22,6 +34,15 @@ class Scale(Node):
 
     def tick(self, obs, memory):
         return SUCCESS, self.gain * obs, memory
+
+
+class Priority(Composite, init=False): ...
+
+
+class RoundRobin(Composite, init=False): ...
+
+
+class Retry(Decorator): ...
 
 
 robot = Tree(
@@ -60,48 +81,53 @@ Root
 
 class TestWalk:
     def test_depth_first_rows(self):
-        """Rows list each node's depth, class name and label in depth-first order."""
-        rows = walk(Sequence(Condition(is_charging), Invert(Action(go_to_target))))
+        """Rows pair each node with its depth, in depth-first order."""
+        inner = Invert(Action(go_to_target))
+        node = Sequence(Condition(is_charging), inner)
 
-        assert rows == [
-            (0, "Sequence", "Sequence"),
-            (1, "Condition", "is_charging"),
-            (1, "Invert", "Invert"),
-            (2, "Action", "go_to_target"),
-        ]
+        rows = walk(node)
+
+        assert [depth for depth, _ in rows] == [0, 1, 1, 2]
+        assert [n for _, n in rows] == [node, node.children[0], inner, inner.child]
+
+    def test_tree_is_first_row(self):
+        """A tree is its own row above the root node."""
+        assert walk(robot)[:2] == [(0, robot), (1, robot.root)]
 
     def test_ignores_array_fields(self):
         """Fields that are not nodes add no rows."""
-        assert walk(Scale(jnp.array(2.0))) == [(0, "Scale", "Scale")]
+        node = Scale(jnp.array(2.0))
+
+        assert walk(node) == [(0, node)]
 
 
 class TestChip:
     def test_first_and_last_composite(self):
         """The first and last built-in composites take the two ends of the hue range."""
-        assert "48;2;255;89;89m" in _chip("Sequence", 2)[1]
-        assert "48;2;255;255;89m" in _chip("Selector", 2)[1]
+        assert "48;2;255;89;89m" in _chip(Sequence())
+        assert "48;2;255;255;89m" in _chip(Selector())
 
     def test_new_composite_respaces(self, monkeypatch):
         """Adding composites spreads every colour evenly along the same hue range."""
-        names = ("Sequence", "Selector", "RandomSelector", "Parallel")
-        monkeypatch.setattr(display, "_COMPOSITES", dict.fromkeys(names, ""))
+        monkeypatch.setattr(display, "_COMPOSITES", [Sequence, Selector, Priority, RoundRobin])
 
-        assert "48;2;255;144;89m" in _chip("Selector", 2)[1]
-        assert "48;2;255;255;89m" in _chip("Parallel", 2)[1]
+        assert "48;2;255;144;89m" in _chip(Selector())
+        assert "48;2;255;255;89m" in _chip(RoundRobin())
 
     def test_user_composite(self):
-        """A user-defined node with several children takes a paler colour fixed by its name."""
-        assert _chip("Priority", 3) == _chip("Priority", 2)
-        assert _chip("Priority", 2) != _chip("RoundRobin", 2)
+        """A user-defined composite takes a paler colour fixed by its name, whatever it holds."""
+        assert _chip(Priority(Action(go_to_target))) == _chip(Priority())
+        assert _chip(Priority()) != _chip(RoundRobin())
+        assert _chip(Priority()) != _chip(Sequence())
 
     def test_user_decorator(self):
-        """A user-defined node with one child takes the tinted grey, unlike a built-in decorator."""
-        assert "48;2;192;204;240m" in _chip("Retry", 1)[1]
-        assert "48;2;230;230;230m" in _chip("Invert", 1)[1]
+        """A user-defined decorator takes the tinted grey, unlike a built-in one."""
+        assert "48;2;192;204;240m" in _chip(Retry(Action(go_to_target)))
+        assert "48;2;230;230;230m" in _chip(Invert(Action(go_to_target)))
 
-    def test_user_leaf(self):
-        """A user-defined node with no children is unstyled."""
-        assert _chip("Scale", 0) == ("", "")
+    def test_bare_node(self):
+        """A node outside the three families is unstyled."""
+        assert _chip(Scale(jnp.array(2.0))) == ""
 
 
 class TestRepr:

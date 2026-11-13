@@ -13,7 +13,11 @@ Decorators:
     Invert     Swaps the success and failure of its child.
 
 Bases:
-    Composite  Holds ordered children. Subclass it to write a composite.
+    Leaf       Wraps a function.
+    Composite  Holds ordered children.
+    Decorator  Holds one child.
+
+Every node belongs to one of these three families. Subclass one to write your own.
 
 Leaf functions take `(obs, memory)`, plus `key` if they declare it.
 """
@@ -26,8 +30,13 @@ from .tree import FAILURE, SKIPPED, SUCCESS, Node, _call
 from .typing import Array, Bool, Int, PRNGKey, PyTree
 
 
-class _Leaf(Node):
-    """A node that wraps a function."""
+class Leaf(Node):
+    """Base for nodes that wrap a function `fn(obs, memory)`.
+
+    >>> class Probe(Leaf):
+    ...     def tick(self, obs, memory):
+    ...         return jnp.where(self.fn(obs, memory), SUCCESS, RUNNING), None, memory
+    """
 
     fn: Callable
 
@@ -35,7 +44,7 @@ class _Leaf(Node):
         return self.fn.__name__
 
 
-class Condition(_Leaf):
+class Condition(Leaf):
     """Succeed when `fn(obs, memory)` is true, fail otherwise.
 
     >>> def is_battery_low(obs, memory):
@@ -56,7 +65,7 @@ class Condition(_Leaf):
         return jnp.where(passed, SUCCESS, FAILURE), None, memory
 
 
-class Action(_Leaf):
+class Action(Leaf):
     """Produce the action `fn(obs, memory)` and succeed.
 
     >>> def go_to_charger(obs, memory):
@@ -75,7 +84,7 @@ class Action(_Leaf):
         return SUCCESS, _call(self.fn, obs, memory, key), memory
 
 
-class Write(_Leaf):
+class Write(Leaf):
     """Replace memory with `fn(obs, memory)` and succeed.
 
     >>> def start_charging(obs, memory):
@@ -165,13 +174,24 @@ class Selector(Composite, init=False):
     proceed = FAILURE
 
 
-class Invert(Node):
+class Decorator(Node):
+    """Base for nodes that wrap one child, changing its result or when it runs.
+
+    >>> class ForceSuccess(Decorator):
+    ...     def visit(self, obs, memory, action, reached, key):
+    ...         _, action, memory, below = self.child.visit(obs, memory, action, reached, key)
+    ...         status = jnp.asarray(SUCCESS)
+    ...         return status, action, memory, [jnp.where(reached, status, SKIPPED), *below]
+    """
+
+    child: Node
+
+
+class Invert(Decorator):
     """Swap the success and failure of a child. Other statuses pass through.
 
     >>> has_target = Invert(Condition(is_target_collected))
     """
-
-    child: Node
 
     def visit(
         self,

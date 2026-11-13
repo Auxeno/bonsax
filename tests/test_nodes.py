@@ -7,6 +7,7 @@ from bonsax import (
     Action,
     Composite,
     Condition,
+    Decorator,
     FAILURE,
     RUNNING,
     SKIPPED,
@@ -220,9 +221,7 @@ class TestInvert:
         npt.assert_array_equal(jnp.stack(statuses), [SUCCESS, SUCCESS, SKIPPED, SKIPPED])
 
 
-class ForceSuccess(Node):
-    child: Node
-
+class ForceSuccess(Decorator):
     def visit(self, obs, memory, action, reached, key):
         _, action, memory, below = self.child.visit(obs, memory, action, reached, key)
         status = jnp.asarray(SUCCESS)
