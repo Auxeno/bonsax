@@ -42,10 +42,11 @@
 </div>
 <div class="panels">{{panels}}</div>
 <div id="tip"></div>
+<script type="application/json" id="data">{{data}}</script>
 
 <script>
 (function () {
-const data = {{data}};
+const data = JSON.parse(document.getElementById("data").textContent);
 const svg = document.querySelector("svg.bx");
 const count = data.parents.length;
 const node = i => document.getElementById("n" + i);

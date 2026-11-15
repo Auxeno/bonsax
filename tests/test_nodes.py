@@ -115,6 +115,84 @@ class TestAction:
             tick(Action(vector), 0.0)
 
 
+class Controls(NamedTuple):
+    move: Array
+    fire: Array
+
+
+def go_right(obs, memory):
+    return Controls(move=jnp.array(1.0), fire=jnp.array(False))
+
+
+def fire(obs, memory, action):
+    return action._replace(fire=jnp.array(True))
+
+
+def slow_down(obs, memory, action):
+    return action._replace(move=action.move / 2)
+
+
+def is_firing(obs, memory, action):
+    return action.fire
+
+
+class Brake(Node):
+    def tick(self, obs, memory, *, action):
+        return SUCCESS, action._replace(move=jnp.array(0.0)), memory
+
+
+class TestActionSoFar:
+    default = Controls(move=jnp.array(0.0), fire=jnp.array(False))
+
+    def test_updates_one_part(self):
+        """A function declaring `action` receives the action so far and can change part of it."""
+        node = Sequence(Action(go_right), Action(fire))
+
+        _, action, _, _ = node.visit(0.0, jnp.array(0), self.default, True, None)
+
+        npt.assert_allclose(action.move, 1.0)
+        assert action.fire
+
+    def test_adjusts_earlier_action(self):
+        """A later leaf can adjust what an earlier leaf produced."""
+        node = Parallel(Action(go_right), Action(slow_down))
+
+        _, action, _, _ = node.visit(0.0, jnp.array(0), self.default, True, None)
+
+        npt.assert_allclose(action.move, 0.5)
+
+    def test_unreached_leaves_default(self):
+        """An update that is not reached leaves the action as it was."""
+        _, action, _, _ = Action(fire).visit(0.0, jnp.array(0), self.default, False, None)
+
+        assert not action.fire
+
+    def test_condition_reads_action(self):
+        """A condition declaring `action` can test the action so far."""
+        node = Sequence(Action(fire), Condition(is_firing))
+
+        status, _, _, _ = node.visit(0.0, jnp.array(0), self.default, True, None)
+
+        assert status == SUCCESS
+        assert Condition(is_firing).visit(0.0, jnp.array(0), self.default, True, None)[0] == FAILURE
+
+    def test_class_node(self):
+        """A class node whose `tick` declares `action` receives it."""
+        node = Sequence(Action(go_right), Brake())
+
+        _, action, _, _ = node.visit(0.0, jnp.array(0), self.default, True, None)
+
+        npt.assert_allclose(action.move, 0.0)
+
+    def test_jit(self):
+        """Updating part of an action works under `jit`."""
+        tree = Tree(Sequence(Action(go_right), Action(fire)), self.default)
+
+        action, _ = jax.jit(tree.select)(0.0, jnp.array(0))
+
+        assert action.fire
+
+
 class TestActionUntil:
     def test_runs_until_condition(self):
         """An action with `until` stays running, still producing its action, while it is false."""

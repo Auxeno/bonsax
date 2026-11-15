@@ -24,14 +24,24 @@ from .typing import Array, Bool, Int, PRNGKey, PyTree
 FAILURE, SUCCESS, RUNNING, SKIPPED = 0, 1, 2, 3
 
 
-def _call(fn: Callable, obs: PyTree, memory: PyTree, key: PRNGKey | None) -> PyTree:
-    """Call `fn(obs, memory)`, passing `key` only if its signature declares one."""
-    parameter = inspect.signature(fn).parameters.get("key")
-    if parameter is None:
-        return fn(obs, memory)
-    if key is None and parameter.default is inspect.Parameter.empty:
-        raise ValueError(f"{fn.__qualname__} needs a random key. Pass key=... to Tree.select.")
-    return fn(obs, memory, key=key)
+def _call(
+    fn: Callable,
+    obs: PyTree,
+    memory: PyTree,
+    key: PRNGKey | None,
+    action: PyTree,
+) -> PyTree:
+    """Call `fn(obs, memory)`, passing `key` and `action` only if its signature declares them."""
+    parameters = inspect.signature(fn).parameters
+    declared = {}
+    if "action" in parameters:
+        declared["action"] = action
+    if "key" in parameters:
+        if key is None and parameters["key"].default is inspect.Parameter.empty:
+            raise ValueError(f"{fn.__qualname__} needs a random key. Pass key=... to Tree.select.")
+        declared["key"] = key
+
+    return fn(obs, memory, **declared)
 
 
 def _is_dynamic(value: Any) -> bool:
@@ -88,7 +98,7 @@ class Node:
         obs: PyTree,
         memory: PyTree,
     ) -> tuple[Int[Array, ""] | int, PyTree | None, PyTree]:
-        """Return `status, action, memory`. Use `None` for the action if the node has none."""
+        """Return `status, action, memory`. Use `None` for the action to leave it unchanged."""
         raise NotImplementedError(f"{type(self).__name__} must implement tick")
 
     def visit(
@@ -109,7 +119,7 @@ class Node:
         ...         status = jnp.asarray(SUCCESS)
         ...         return status, action, memory, [jnp.where(reached, status, SKIPPED), *below]
         """
-        status, new_action, new_memory = _call(self.tick, obs, memory, key)
+        status, new_action, new_memory = _call(self.tick, obs, memory, key, action)
         new_action = action if new_action is None else new_action
 
         def keep(new: Array, old: Array) -> Array:

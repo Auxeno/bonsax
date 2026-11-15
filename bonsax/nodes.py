@@ -24,7 +24,8 @@ Bases:
 
 Every node belongs to one of these three families. Subclass one to write your own.
 
-Leaf functions take `(obs, memory)`, plus `key` if they declare it.
+Leaf functions take `(obs, memory)`, plus `key` and `action` if they declare them.
+A function that declares `action` receives the action so far, so it can change part of it.
 Stateful decorators keep a counter in a memory field the user names.
 """
 
@@ -66,9 +67,10 @@ class Condition(Leaf):
         memory: PyTree,
         *,
         key: PRNGKey | None = None,
+        action: PyTree = None,
     ) -> tuple[Int[Array, ""] | int, PyTree | None, PyTree]:
 
-        passed = _call(self.fn, obs, memory, key)
+        passed = _call(self.fn, obs, memory, key, action)
 
         return jnp.where(passed, SUCCESS, FAILURE), None, memory
 
@@ -79,6 +81,9 @@ class Action(Leaf):
     >>> def go_to_charger(obs, memory):
     ...     return obs.charger - obs.position
     >>> node = Action(go_to_charger)
+    >>> def fire(obs, memory, action):
+    ...     return action._replace(fire=True)  # changes one part of the action so far
+    >>> node = Action(fire)
     >>> node = Action(go_to_charger, until=is_battery_full)  # RUNNING while the battery fills
     """
 
@@ -90,13 +95,16 @@ class Action(Leaf):
         memory: PyTree,
         *,
         key: PRNGKey | None = None,
+        action: PyTree = None,
     ) -> tuple[Int[Array, ""] | int, PyTree | None, PyTree]:
 
-        action = _call(self.fn, obs, memory, key)
+        new_action = _call(self.fn, obs, memory, key, action)
         if self.until is None:
-            return SUCCESS, action, memory
+            return SUCCESS, new_action, memory
 
-        return jnp.where(_call(self.until, obs, memory, key), SUCCESS, RUNNING), action, memory
+        finished = _call(self.until, obs, memory, key, action)
+
+        return jnp.where(finished, SUCCESS, RUNNING), new_action, memory
 
 
 class Write(Leaf):
@@ -113,9 +121,10 @@ class Write(Leaf):
         memory: PyTree,
         *,
         key: PRNGKey | None = None,
+        action: PyTree = None,
     ) -> tuple[Int[Array, ""] | int, PyTree | None, PyTree]:
 
-        return SUCCESS, None, _call(self.fn, obs, memory, key)
+        return SUCCESS, None, _call(self.fn, obs, memory, key, action)
 
 
 class Composite(Node):
