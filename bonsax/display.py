@@ -16,10 +16,19 @@ import sys
 import zlib
 
 from . import nodes
-from .nodes import Composite, Decorator, Invert, Leaf, Parallel, RandomSelector, Selector, Sequence
+from .nodes import Composite, Decorator, Leaf
 from .tree import Node, Tree
 
-_SYMBOLS = {Sequence: "→ ", Selector: "? ", RandomSelector: "~ ", Parallel: "⇉ ", Invert: "! "}
+_SYMBOLS = {
+    nodes.Sequence: "→ ",
+    nodes.Selector: "? ",
+    nodes.RandomSelector: "~ ",
+    nodes.UtilitySelector: "↑ ",
+    nodes.Parallel: "⇉ ",
+    nodes.Invert: "! ",
+    nodes.Repeat: "↷ ",
+    nodes.Retry: "↶ ",
+}
 
 # Built-in composites in definition order, which is the order their colours are spaced
 _COMPOSITES: list[type] = [

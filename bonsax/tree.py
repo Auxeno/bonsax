@@ -210,8 +210,22 @@ class Tree:
 
         >>> action, memory = tree.select(obs, memory)
         """
-        _, action, memory, _ = self.root.visit(obs, memory, self.default_action, True, key)
+        _, action, memory = self.tick(obs, memory, key=key)
         return action, memory
+
+    def tick(
+        self,
+        obs: PyTree,
+        memory: PyTree,
+        *,
+        key: PRNGKey | None = None,
+    ) -> tuple[Int[Array, ""], PyTree, PyTree]:
+        """Select as `select` does, also returning the root's status.
+
+        >>> status, action, memory = tree.tick(obs, memory)
+        """
+        status, action, memory, _ = self.root.visit(obs, memory, self.default_action, True, key)
+        return status, action, memory
 
     def __repr__(self) -> str:
         from .display import render

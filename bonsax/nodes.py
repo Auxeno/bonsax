@@ -9,13 +9,17 @@ Composites:
     Sequence   Ticks children in order until one does not succeed.
     Selector   Ticks children in order until one does not fail.
     RandomSelector  Ticks one child sampled from those that do not fail.
+    UtilitySelector  Ticks the highest scoring child that does not fail.
     Parallel   Ticks every child.
 
 Decorators:
     Invert     Swaps the success and failure of its child.
+    Succeed    Reports success where its child fails.
+    Fail       Reports failure where its child succeeds.
     Cooldown   Blocks its child for some ticks after it succeeds.
     Timeout    Fails a child that runs for too long.
     Repeat     Runs its child until it has succeeded a number of times.
+    Retry      Runs its child until it has failed a number of times.
 
 Bases:
     Leaf       Wraps a function.
@@ -30,6 +34,7 @@ Stateful decorators keep a counter in a memory field the user names.
 """
 
 import dataclasses
+import functools
 from collections.abc import Callable
 
 import jax
@@ -198,6 +203,42 @@ class Selector(Composite, init=False):
     proceed = FAILURE
 
 
+def _visit_one(
+    node: Composite,
+    weights: Array,
+    pick: Callable,
+    obs: PyTree,
+    memory: PyTree,
+    action: PyTree,
+    reached: Bool[Array, ""] | bool,
+    key: PRNGKey | None,
+) -> tuple[Int[Array, ""], PyTree, PyTree, list[Int[Array, ""]]]:
+    """Visit the children of `node`, keeping only the one `pick` chooses by weight."""
+    if not node.children:
+        return jnp.asarray(FAILURE), action, memory, [jnp.where(reached, FAILURE, SKIPPED)]
+
+    # A first pass from one shared memory finds which children fail, keeping no results
+    keys = [None if key is None else jax.random.fold_in(key, i) for i in range(len(node.children))]
+    tried = [
+        child.visit(obs, memory, action, reached, keys[i]) for i, child in enumerate(node.children)
+    ]
+    statuses = jnp.stack([visit[0] for visit in tried])
+    failed = statuses == FAILURE
+
+    choice = pick(jnp.where(failed, -jnp.inf, weights))
+    status = jnp.where(failed.all(), FAILURE, statuses[choice])
+
+    # A second pass reaches only the chosen child, so counters in the others still advance
+    below = []
+    for i, child in enumerate(node.children):
+        chosen = reached & ~failed.all() & (choice == i)
+        _, action, memory, child_statuses = child.visit(obs, memory, action, chosen, keys[i])
+        # Failed children report the statuses that made them fail
+        below += [jnp.where(failed[i], a, b) for a, b in zip(tried[i][3], child_statuses)]
+
+    return status, action, memory, [jnp.where(reached, status, SKIPPED), *below]
+
+
 class RandomSelector(Composite, init=False):
     """Tick one child, sampled by `logits` from those that do not fail. Fails if all do.
 
@@ -224,39 +265,31 @@ class RandomSelector(Composite, init=False):
 
         if key is None:
             raise ValueError("RandomSelector needs a random key. Pass key=... to Tree.select.")
-        if not self.children:
-            return jnp.asarray(FAILURE), action, memory, [jnp.where(reached, FAILURE, SKIPPED)]
-
-        # A first pass from one shared memory finds which children fail, keeping no results
-        keys = [jax.random.fold_in(key, i) for i in range(len(self.children) + 1)]
-        tried = [
-            child.visit(obs, memory, action, reached, keys[i])
-            for i, child in enumerate(self.children)
-        ]
-        statuses = jnp.stack([visit[0] for visit in tried])
-        failed = statuses == FAILURE
 
         logits = self.logits(obs, memory) if callable(self.logits) else self.logits
-        logits = jnp.zeros(len(tried)) if logits is None else logits
-        choice = jax.random.categorical(keys[-1], jnp.where(failed, -jnp.inf, logits))
-        status = jnp.where(failed.all(), FAILURE, statuses[choice])
+        logits = jnp.zeros(len(self.children)) if logits is None else logits
+        sample = functools.partial(
+            jax.random.categorical, jax.random.fold_in(key, len(self.children))
+        )
 
-        # A second pass reaches only the chosen child, so counters in the others still advance
-        below = []
-        for i, child in enumerate(self.children):
-            chosen = reached & ~failed.all() & (choice == i)
-            _, action, memory, child_statuses = child.visit(obs, memory, action, chosen, keys[i])
-            # Failed children report the statuses that made them fail
-            below += [jnp.where(failed[i], a, b) for a, b in zip(tried[i][3], child_statuses)]
-
-        return status, action, memory, [jnp.where(reached, status, SKIPPED), *below]
+        return _visit_one(self, logits, sample, obs, memory, action, reached, key)
 
 
-class Parallel(Composite, init=False):
-    """Tick every child. Succeeds if all do, fails if any does, and is running otherwise.
+class UtilitySelector(Composite, init=False):
+    """Tick the child with the highest of `scores` among those that do not fail. Fails if all do.
 
-    >>> patrol = Parallel(Action(go_to_waypoint), Write(scan_for_gems))
+    >>> def score_needs(obs, memory):
+    ...     return jnp.stack([1.0 - obs.battery, obs.gems_in_view])
+    >>> behaviour = UtilitySelector(recharge, collect_gems, scores=score_needs)
     """
+
+    scores: Array | Callable
+
+    def __init__(self, *children: Node, scores: Array | Callable) -> None:
+
+        super().__init__(*children)
+
+        self.scores = scores if callable(scores) else jnp.asarray(scores)
 
     def visit(
         self,
@@ -267,7 +300,36 @@ class Parallel(Composite, init=False):
         key: PRNGKey | None,
     ) -> tuple[Int[Array, ""], PyTree, PyTree, list[Int[Array, ""]]]:
 
-        statuses, below = [jnp.asarray(SUCCESS)], []
+        scores = self.scores(obs, memory) if callable(self.scores) else self.scores
+
+        return _visit_one(self, scores, jnp.argmax, obs, memory, action, reached, key)
+
+
+class Parallel(Composite, init=False):
+    """Tick every child. Succeeds if all do, fails if any does, and is running otherwise.
+
+    >>> patrol = Parallel(Action(go_to_waypoint), Write(scan_for_gems))
+    >>> search = Parallel(scan_left, scan_right, scan_ahead, successes=1)  # one success is enough
+    """
+
+    successes: int | None
+
+    def __init__(self, *children: Node, successes: int | None = None) -> None:
+
+        super().__init__(*children)
+
+        self.successes = successes
+
+    def visit(
+        self,
+        obs: PyTree,
+        memory: PyTree,
+        action: PyTree,
+        reached: Bool[Array, ""] | bool,
+        key: PRNGKey | None,
+    ) -> tuple[Int[Array, ""], PyTree, PyTree, list[Int[Array, ""]]]:
+
+        statuses, below = [], []
         for i, child in enumerate(self.children):
             child_key = None if key is None else jax.random.fold_in(key, i)
             child_status, action, memory, child_statuses = child.visit(
@@ -276,9 +338,13 @@ class Parallel(Composite, init=False):
             statuses.append(child_status)
             below += child_statuses
 
-        statuses = jnp.stack(statuses)
-        status = jnp.where((statuses == SUCCESS).all(), SUCCESS, RUNNING)
-        status = jnp.where((statuses == FAILURE).any(), FAILURE, status)
+        needed = len(self.children) if self.successes is None else self.successes
+        succeeded = sum(child_status == SUCCESS for child_status in statuses)
+        failed = sum(child_status == FAILURE for child_status in statuses)
+
+        # The parallel fails once too many children have failed for enough to succeed
+        status = jnp.where(failed > len(self.children) - needed, FAILURE, RUNNING)
+        status = jnp.where(succeeded >= needed, SUCCESS, status)
 
         return status, action, memory, [jnp.where(reached, status, SKIPPED), *below]
 
@@ -313,6 +379,48 @@ class Invert(Decorator):
 
         status, action, memory, statuses = self.child.visit(obs, memory, action, reached, key)
         status = jnp.select([status == SUCCESS, status == FAILURE], [FAILURE, SUCCESS], status)
+
+        return status, action, memory, [jnp.where(reached, status, SKIPPED), *statuses]
+
+
+class Succeed(Decorator):
+    """Report success where a child fails. Other statuses pass through.
+
+    >>> tidy = Sequence(Succeed(Action(pick_up_litter)), Action(go_home))  # go home either way
+    """
+
+    def visit(
+        self,
+        obs: PyTree,
+        memory: PyTree,
+        action: PyTree,
+        reached: Bool[Array, ""] | bool,
+        key: PRNGKey | None,
+    ) -> tuple[Int[Array, ""], PyTree, PyTree, list[Int[Array, ""]]]:
+
+        status, action, memory, statuses = self.child.visit(obs, memory, action, reached, key)
+        status = jnp.where(status == FAILURE, SUCCESS, status)
+
+        return status, action, memory, [jnp.where(reached, status, SKIPPED), *statuses]
+
+
+class Fail(Decorator):
+    """Report failure where a child succeeds. Other statuses pass through.
+
+    >>> behaviour = Selector(Fail(Write(log_position)), Action(go_to_target))  # log, then move on
+    """
+
+    def visit(
+        self,
+        obs: PyTree,
+        memory: PyTree,
+        action: PyTree,
+        reached: Bool[Array, ""] | bool,
+        key: PRNGKey | None,
+    ) -> tuple[Int[Array, ""], PyTree, PyTree, list[Int[Array, ""]]]:
+
+        status, action, memory, statuses = self.child.visit(obs, memory, action, reached, key)
+        status = jnp.where(status == SUCCESS, FAILURE, status)
 
         return status, action, memory, [jnp.where(reached, status, SKIPPED), *statuses]
 
@@ -433,6 +541,38 @@ class Repeat(Decorator):
 
         # The count starts again once the repeat finishes or fails, and holds where not reached
         restart = reached & (finished | (status == FAILURE))
+        memory = _set(memory, self.counter, jnp.where(restart, 0, count).astype(count.dtype))
+
+        return status, action, memory, [jnp.where(reached, status, SKIPPED), *below]
+
+
+class Retry(Decorator):
+    """Run a child until it has failed on `times` ticks. Succeeds if the child succeeds.
+
+    >>> unlock = Retry(Condition(is_door_open), times=3, counter="attempts")
+    """
+
+    times: int
+    counter: str
+
+    def visit(
+        self,
+        obs: PyTree,
+        memory: PyTree,
+        action: PyTree,
+        reached: Bool[Array, ""] | bool,
+        key: PRNGKey | None,
+    ) -> tuple[Int[Array, ""], PyTree, PyTree, list[Int[Array, ""]]]:
+
+        count = _get(memory, self.counter, self)
+        status, action, memory, below = self.child.visit(obs, memory, action, reached, key)
+
+        count = count + (reached & (status == FAILURE))
+        exhausted = count >= self.times
+        status = jnp.where(status == SUCCESS, SUCCESS, jnp.where(exhausted, FAILURE, RUNNING))
+
+        # The count starts again once the retry succeeds or gives up, and holds where not reached
+        restart = reached & (exhausted | (status == SUCCESS))
         memory = _set(memory, self.counter, jnp.where(restart, 0, count).astype(count.dtype))
 
         return status, action, memory, [jnp.where(reached, status, SKIPPED), *below]

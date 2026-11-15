@@ -15,6 +15,7 @@ from bonsax import (
     Selector,
     Sequence,
     Tree,
+    UtilitySelector,
     Write,
     display,
 )
@@ -107,8 +108,9 @@ class TestChip:
     def test_builtin_composites(self):
         """Built-in composites are spaced along the hue range in the order they are defined."""
         assert "48;2;255;89;89m" in _chip(Sequence())
-        assert "48;2;255;144;89m" in _chip(Selector())
-        assert "48;2;255;200;89m" in _chip(RandomSelector())
+        assert "48;2;255;131;89m" in _chip(Selector())
+        assert "48;2;255;172;89m" in _chip(RandomSelector())
+        assert "48;2;255;214;89m" in _chip(UtilitySelector(scores=jnp.zeros(0)))
         assert "48;2;255;255;89m" in _chip(Parallel())
 
     def test_new_composite_respaces(self, monkeypatch):

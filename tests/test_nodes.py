@@ -13,6 +13,7 @@ from bonsax import (
     Condition,
     Cooldown,
     Decorator,
+    Fail,
     FAILURE,
     RUNNING,
     SKIPPED,
@@ -22,10 +23,13 @@ from bonsax import (
     Parallel,
     RandomSelector,
     Repeat,
+    Retry,
     Selector,
     Sequence,
+    Succeed,
     Timeout,
     Tree,
+    UtilitySelector,
     Write,
 )
 
@@ -544,6 +548,30 @@ class TestParallel:
 
         assert status == SUCCESS
 
+    def test_enough_successes(self):
+        """A parallel given `successes` succeeds once that many children do."""
+        node = Parallel(Condition(is_positive), Running(), Action(double), successes=1)
+
+        status, _, _, _ = tick(node, -1.0)
+
+        assert status == SUCCESS
+
+    def test_too_few_successes_runs(self):
+        """A parallel short of `successes` is running while enough children could still succeed."""
+        node = Parallel(Condition(is_positive), Running(), Action(double), successes=2)
+
+        status, _, _, _ = tick(node, -1.0)
+
+        assert status == RUNNING
+
+    def test_fails_when_successes_out_of_reach(self):
+        """A parallel fails once too many children have failed for `successes` to be met."""
+        node = Parallel(Condition(is_positive), Condition(is_positive), Running(), successes=2)
+
+        status, _, _, _ = tick(node, -1.0)
+
+        assert status == FAILURE
+
 
 class TestCooldown:
     def test_blocks_after_success(self):
@@ -667,3 +695,134 @@ class TestRepeat:
         statuses, _ = run(Repeat(Write(hit), times=2, counter="timer"), [True, False, True])
 
         assert statuses[-1] == SUCCESS
+
+
+class TestRetry:
+    def test_fails_after_enough_failures(self):
+        """A retry is running until its child has failed `times` times, then starts again."""
+        node = Retry(Condition(is_positive), times=3, counter="timer")
+
+        statuses, _ = run(node, [True] * 4, obs=-1.0)
+
+        assert statuses == [RUNNING, RUNNING, FAILURE, RUNNING]
+
+    def test_child_success_succeeds_and_restarts(self):
+        """A succeeding child succeeds the retry and clears its count."""
+        node = Retry(Condition(is_positive), times=3, counter="timer")
+        memory = Memory(timer=jnp.array(2), hits=jnp.array(0))
+
+        status, _, memory, _ = node.visit(jnp.array(1.0), memory, jnp.zeros(()), True, None)
+
+        assert status == SUCCESS
+        assert memory.timer == 0
+
+    def test_holds_count_when_not_reached(self):
+        """Ticks where the retry is not reached neither add to nor clear its count."""
+        node = Retry(Condition(is_positive), times=2, counter="timer")
+
+        statuses, _ = run(node, [True, False, True], obs=-1.0)
+
+        assert statuses[-1] == FAILURE
+
+
+class TestSucceed:
+    def test_failure_becomes_success(self):
+        """A failing child is reported as success, and the child keeps its own status."""
+        status, _, _, statuses = tick(Succeed(Condition(is_positive)), -1.0)
+
+        assert status == SUCCESS
+        npt.assert_array_equal(jnp.stack(statuses), [SUCCESS, FAILURE])
+
+    def test_running_passes_through(self):
+        """A running child is still reported as running."""
+        status, _, _, _ = tick(Succeed(Running()), 0.0)
+
+        assert status == RUNNING
+
+    def test_keeps_sequence_going(self):
+        """A sequence carries on past a failing step wrapped in succeed."""
+        status, action, _, _ = tick(Sequence(Succeed(Condition(is_positive)), Action(double)), -3.0)
+
+        assert status == SUCCESS
+        npt.assert_allclose(action, -6.0)
+
+
+class TestFail:
+    def test_success_becomes_failure(self):
+        """A succeeding child is reported as failure, keeping its memory write."""
+        status, _, memory, _ = tick(Fail(Write(increment)), 0.0)
+
+        assert status == FAILURE
+        assert memory == 1
+
+    def test_running_passes_through(self):
+        """A running child is still reported as running."""
+        status, _, _, _ = tick(Fail(Running()), 0.0)
+
+        assert status == RUNNING
+
+
+def prefer_second(obs, memory):
+    return jnp.stack([0.0, obs])
+
+
+class TestUtilitySelector:
+    def test_ticks_highest_score(self):
+        """Only the child with the highest score is ticked, and the others are skipped."""
+        node = UtilitySelector(Action(double), Action(negate), scores=jnp.array([0.0, 1.0]))
+
+        status, action, _, statuses = tick(node, 3.0)
+
+        assert status == SUCCESS
+        npt.assert_allclose(action, -3.0)
+        npt.assert_array_equal(jnp.stack(statuses), [SUCCESS, SKIPPED, SUCCESS])
+
+    def test_skips_failed_children(self):
+        """A failed child is passed over for the next highest score."""
+        node = UtilitySelector(Condition(is_positive), Action(negate), scores=jnp.array([1.0, 0.0]))
+
+        status, action, _, _ = tick(node, -3.0)
+
+        assert status == SUCCESS
+        npt.assert_allclose(action, 3.0)
+
+    def test_all_fail(self):
+        """A utility selector whose children all fail fails and changes nothing."""
+        node = UtilitySelector(
+            Condition(is_positive),
+            Sequence(Write(increment), Condition(is_positive)),
+            scores=jnp.array([0.0, 1.0]),
+        )
+
+        status, action, memory, _ = tick(node, -3.0)
+
+        assert status == FAILURE
+        assert action == 0.0
+        assert memory == 0
+
+    def test_scores_from_function(self):
+        """Scores given as a function are computed from obs and memory on each tick."""
+        node = UtilitySelector(Action(double), Action(negate), scores=prefer_second)
+
+        _, low, _, _ = tick(node, -1.0)
+        _, high, _, _ = tick(node, 1.0)
+
+        npt.assert_allclose(low, -2.0)
+        npt.assert_allclose(high, -1.0)
+
+    def test_jit_and_vmap(self):
+        """A utility selector traces under jit and vmap, choosing per batch element."""
+        tree = Tree(
+            UtilitySelector(Action(double), Action(negate), scores=prefer_second),
+            default_action=jnp.zeros(()),
+        )
+
+        actions, _ = jax.jit(jax.vmap(tree.select))(jnp.array([-1.0, 1.0]), jnp.zeros(2))
+
+        npt.assert_allclose(actions, [-2.0, -1.0])
+
+    def test_empty(self):
+        """A utility selector with no children fails."""
+        status, _, _, _ = tick(UtilitySelector(scores=jnp.array([])), 0.0)
+
+        assert status == FAILURE

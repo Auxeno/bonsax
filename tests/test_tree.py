@@ -5,7 +5,18 @@ import jax.numpy as jnp
 import numpy.testing as npt
 import pytest
 
-from bonsax import SUCCESS, Action, Condition, Invert, Node, Selector, Sequence, Tree, Write
+from bonsax import (
+    FAILURE,
+    SUCCESS,
+    Action,
+    Condition,
+    Invert,
+    Node,
+    Selector,
+    Sequence,
+    Tree,
+    Write,
+)
 from bonsax.typing import Array
 
 
@@ -76,6 +87,20 @@ class TestNode:
 
 
 class TestTree:
+    def test_tick_returns_root_status(self):
+        """Tick returns the root's status with the action and memory that select returns."""
+        tree = Tree(
+            Sequence(Condition(is_positive), Action(double)), default_action=jnp.array(-1.0)
+        )
+
+        status, action, memory = tree.tick(jnp.array(3.0), jnp.array(0))
+        failed, _, _ = tree.tick(jnp.array(-3.0), jnp.array(0))
+
+        assert status == SUCCESS
+        assert failed == FAILURE
+        npt.assert_allclose(action, tree.select(jnp.array(3.0), jnp.array(0))[0])
+        assert memory == 0
+
     def test_default_action(self):
         """The default action is returned when no action node is reached."""
         tree = Tree(
