@@ -21,7 +21,8 @@
   .row.changed .v { border-bottom: 1px solid var(--ink); }
   #tip { position: absolute; display: none; background: var(--ink); color: var(--bg); padding: 5px 9px;
     border-radius: 6px; pointer-events: none; white-space: nowrap; transform: translateX(-50%); line-height: 1.5; }
-  [hidden] { display: none; }
+  label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+  [hidden] { display: none !important; }
 </style>
 
 <div class="bar" style="margin-top: 0">
@@ -35,12 +36,19 @@
 
 <div class="bar" id="replay" hidden>
   <button id="play">Play</button>
-  <input id="step" type="range" min="0" step="1" style="flex: 1" aria-label="Position in the tick">
-  <span>speed</span>
-  <input id="speed" type="range" min="0.25" max="2" step="0.25" value="0.5" style="width: 100px" aria-label="Replay speed">
-  <span id="pace" style="min-width: 40px">0.5×</span>
+  <input id="step" type="range" min="0" step="1" style="flex: 1" aria-label="Position in the replay">
+  <span id="where" style="min-width: 90px" hidden></span>
+  <span class="bar" id="pacing" style="margin: 0">
+    <span>speed</span>
+    <input id="speed" type="range" min="0.25" max="2" step="0.25" value="0.5" style="width: 100px" aria-label="Replay speed">
+    <span id="pace" style="min-width: 40px">0.5×</span>
+  </span>
 </div>
-<div class="panels">{{panels}}</div>
+<div class="bar" id="episode" hidden>
+  <label><input id="trace" type="checkbox"> trace each step</label>
+  <span style="flex: 1"></span>
+</div>
+<div class="panels" id="panels"></div>
 <div id="tip"></div>
 <script type="application/json" id="data">{{data}}</script>
 
@@ -52,7 +60,6 @@ const count = data.parents.length;
 const node = i => document.getElementById("n" + i);
 const edge = i => document.getElementById("e" + i);
 const tip = document.getElementById("tip");
-let at = -1, last = -1, hovered = -1;
 
 // Theme: follows the system until a button picks one
 const darkButton = document.getElementById("dark"), lightButton = document.getElementById("light");
@@ -102,13 +109,37 @@ svg.addEventListener("pointermove", event => {
 });
 document.getElementById("fit").onclick = () => [box.x, box.y, box.width, box.height] = home;
 
+// Each tick is replayed as a list of moves: arrive at a node, visit the children it reached, leave
+const ticks = data.ticks, episode = ticks.length > 1;
+const children = Array.from({ length: count }, () => []);
+data.parents.forEach((parent, i) => parent >= 0 && children[parent].push(i));
+const runs = [];
+function run(t) {
+  if (runs[t]) return runs[t];
+  const statuses = ticks[t].statuses, skipped = i => statuses[i] === data.skipped;
+  const moves = [], arrived = [], left = [], faded = [];
+  (function visit(i) {
+    arrived[i] = moves.length;
+    moves.push([i, false]);
+    children[i].filter(c => !skipped(c)).forEach(visit);
+    left[i] = moves.length;
+    moves.push([i, true]);
+  })(0);
+  // A skipped node fades once the nearest node above it that was reached has finished
+  for (let i = 1; i < count; i++) {
+    if (skipped(i)) faded[i] = skipped(data.parents[i]) ? faded[data.parents[i]] : left[data.parents[i]];
+  }
+  return runs[t] = { statuses, skipped, moves, arrived, left, faded, last: moves.length - 1 };
+}
+let step = 0, at = -1, hovered = -1;
+
 // Hovering a node names it, its family and where it stands in the tick
-const skipped = i => data.statuses && data.statuses[i] === data.skipped;
-let arrived = [], left = [], faded = [];
 function state(i) {
-  if (!data.statuses) return "";
-  if (skipped(i)) return faded[i] <= at ? "skipped" : "not visited yet";
-  return left[i] <= at ? data.words[data.statuses[i]] : arrived[i] <= at ? "visiting" : "not visited yet";
+  if (!ticks.length) return "";
+  const now = run(step);
+  if (now.skipped(i)) return now.faded[i] <= at ? "skipped" : "not visited yet";
+  if (now.left[i] <= at) return data.words[now.statuses[i]];
+  return now.arrived[i] <= at ? "visiting" : "not visited yet";
 }
 function showTip() {
   if (hovered < 0) return;
@@ -127,25 +158,7 @@ for (let i = 0; i < count; i++) {
   node(i).onmouseleave = () => { hovered = -1; tip.style.display = "none"; };
 }
 
-if (data.statuses) {
-  const children = Array.from({ length: count }, () => []);
-  data.parents.forEach((parent, i) => parent >= 0 && children[parent].push(i));
-
-  // The tick as a list of steps: arrive at a node, visit the children it reached, then leave it
-  const steps = [];
-  (function visit(i) {
-    arrived[i] = steps.length;
-    steps.push([i, false]);
-    children[i].filter(c => !skipped(c)).forEach(visit);
-    left[i] = steps.length;
-    steps.push([i, true]);
-  })(0);
-  // A skipped node fades once the nearest node above it that was reached has finished
-  for (let i = 1; i < count; i++) {
-    if (skipped(i)) faded[i] = skipped(data.parents[i]) ? faded[data.parents[i]] : left[data.parents[i]];
-  }
-  last = at = steps.length - 1;
-
+if (ticks.length) {
   const NS = "http://www.w3.org/2000/svg";
   const dot = svg.appendChild(document.createElementNS(NS, "g"));
   dot.setAttribute("pointer-events", "none");
@@ -158,35 +171,61 @@ if (data.statuses) {
   const place = point => dot.setAttribute("transform", `translate(${point.x} ${point.y})`);
 
   const slider = document.getElementById("step"), play = document.getElementById("play");
-  const speed = document.getElementById("speed");
-  slider.max = steps.length;
+  const speed = document.getElementById("speed"), trace = document.getElementById("trace");
+  const where = document.getElementById("where"), panels = document.getElementById("panels");
   document.getElementById("replay").hidden = false;
-  let timer = null, frame = null;
+  // One tick scrubs through its moves. An episode scrubs through its steps and gains a second row
+  slider.max = episode ? ticks.length - 1 : run(0).moves.length;
+  if (episode) {
+    document.getElementById("episode").hidden = where.hidden = false;
+    document.getElementById("episode").append(document.getElementById("pacing"));
+  }
+  let timer = null, frame = null, playing = false, listed = -1;
 
-  // Draw the tick as it stands after step `at`, leaving the dot alone while it is gliding
-  function draw(moveDot = true) {
-    const [current, leaving] = at < 0 ? [-1, false] : steps[at];
-    const focus = leaving && current > 0 ? data.parents[current] : current;
-    for (let i = 0; i < count; i++) {
-      const classes = node(i).classList, done = !skipped(i) && left[i] <= at;
-      classes.toggle("done", done);
-      classes.toggle("skipped", skipped(i) && faded[i] <= at);
-      classes.toggle("at", i === focus && at < last);
-      // One caption: a leaf shows its kind until it finishes, then its status takes the slot
-      node(i).querySelector(".cap").textContent = done ? data.words[data.statuses[i]] : data.kinds[i];
-      if (i) {
-        edge(i).classList.toggle("walked", !skipped(i) && arrived[i] <= at);
-        edge(i).classList.toggle("skipped", skipped(i) && faded[i] <= at);
+  // List the fields of the current step: obs, memory with what changed, and the action
+  function list() {
+    if (listed === step) return;
+    listed = step;
+    panels.textContent = "";
+    for (const [title, rows] of Object.entries(ticks[step].fields)) {
+      const section = panels.appendChild(document.createElement("section"));
+      section.appendChild(document.createElement("h3")).textContent = title;
+      for (const [name, value, changed] of rows) {
+        const row = section.appendChild(document.createElement("div"));
+        row.className = changed ? "row changed" : "row";
+        if (name) Object.assign(row.appendChild(document.createElement("span")), { className: "k", textContent: name });
+        Object.assign(row.appendChild(document.createElement("span")), { className: "v", textContent: value });
       }
     }
-    dot.style.display = at < 0 || at === last ? "none" : "";
+  }
+
+  // Draw the current tick as it stands after move `at`, leaving the dot alone while it is gliding
+  function draw(moveDot = true) {
+    const now = run(step);
+    const [current, leaving] = at < 0 ? [-1, false] : now.moves[at];
+    const focus = leaving && current > 0 ? data.parents[current] : current;
+    for (let i = 0; i < count; i++) {
+      const classes = node(i).classList, done = !now.skipped(i) && now.left[i] <= at;
+      classes.toggle("done", done);
+      classes.toggle("skipped", now.skipped(i) && now.faded[i] <= at);
+      classes.toggle("at", i === focus && at < now.last);
+      // One caption: a leaf shows its kind until it finishes, then its status takes the slot
+      node(i).querySelector(".cap").textContent = done ? data.words[now.statuses[i]] : data.kinds[i];
+      if (i) {
+        edge(i).classList.toggle("walked", !now.skipped(i) && now.arrived[i] <= at);
+        edge(i).classList.toggle("skipped", now.skipped(i) && now.faded[i] <= at);
+      }
+    }
+    dot.style.display = at < 0 || at === now.last ? "none" : "";
     if (moveDot && at >= 0) {
       const path = current ? edge(current) : null, rect = node(0).querySelector("rect");
       place(path
         ? path.getPointAtLength(leaving ? 0 : path.getTotalLength())
         : { x: +rect.getAttribute("x") + rect.getAttribute("width") / 2, y: +rect.getAttribute("y") });
     }
-    slider.value = at + 1;
+    slider.value = episode ? step : at + 1;
+    where.textContent = `step ${step + 1} of ${ticks.length}`;
+    list();
     showTip();
   }
 
@@ -194,14 +233,20 @@ if (data.statuses) {
     clearTimeout(timer);
     cancelAnimationFrame(frame);
     timer = null;
+    playing = false;
     play.textContent = "Play";
   }
 
-  // Advance one step, easing the dot along the branch it crosses
+  // Make one move, easing the dot along the branch it crosses, then go on to the next
   function advance() {
-    if (at >= last) return stop();
+    const now = run(step);
+    if (at >= now.last) {
+      if (!episode) return stop();
+      timer = setTimeout(next, 500 / speed.value);
+      return;
+    }
     at++;
-    const [current, leaving] = steps[at];
+    const [current, leaving] = now.moves[at];
     const path = current ? edge(current) : null;
     if (!path || matchMedia("(prefers-reduced-motion: reduce)").matches) {
       draw();
@@ -211,25 +256,53 @@ if (data.statuses) {
     if (leaving) draw(false);
     dot.style.display = "";
     const length = path.getTotalLength(), began = performance.now(), duration = 380 / speed.value;
-    (function glide(now) {
-      const t = Math.max(0, Math.min(1, (now - began) / duration));
+    (function glide(time) {
+      const t = Math.max(0, Math.min(1, (time - began) / duration));
       const eased = t < 0.5 ? 2 * t * t : 1 - (2 - 2 * t) ** 2 / 2;
       place(path.getPointAtLength(length * (leaving ? 1 - eased : eased)));
-      if (t < 1) return frame = requestAnimationFrame(glide);
+      if (t < 1) {
+        frame = requestAnimationFrame(glide);
+        return;
+      }
       if (!leaving) draw();
       timer = setTimeout(advance, (leaving ? 120 : 260) / speed.value);
     })(began);
   }
 
+  // Show the current step while playing: traced from the root, or as its finished tick
+  function show() {
+    if (!episode || trace.checked) {
+      if (episode || at >= run(step).last) at = -1;
+      draw();
+      advance();
+    } else {
+      at = run(step).last;
+      draw();
+      timer = setTimeout(next, 700 / speed.value);
+    }
+  }
+  function next() {
+    if (step >= ticks.length - 1) return stop();
+    step++;
+    show();
+  }
+
   play.onclick = () => {
-    if (timer) return stop();
-    if (at >= last) at = -1;
+    if (playing) return stop();
+    if (episode && step >= ticks.length - 1) step = 0;
+    playing = true;
     play.textContent = "Pause";
-    timer = 1;
-    advance();
+    show();
   };
-  slider.oninput = () => { stop(); at = +slider.value - 1; draw(); };
-  speed.oninput = () => document.getElementById("pace").textContent = +speed.value + "×";
+  slider.oninput = () => {
+    stop();
+    if (episode) step = +slider.value;
+    at = episode ? run(step).last : +slider.value - 1;
+    draw();
+  };
+  trace.onchange = () => { stop(); at = run(step).last; draw(); };
+  speed.oninput = () => { document.getElementById("pace").textContent = +speed.value + "×"; };
+  at = run(0).last;
   draw();
 }
 })();

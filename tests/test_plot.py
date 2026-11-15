@@ -3,6 +3,7 @@ from typing import NamedTuple
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
+import jax
 import jax.numpy as jnp
 import pytest
 
@@ -20,6 +21,7 @@ from bonsax import (
     Sequence,
     Tree,
     Write,
+    animate,
     plot,
 )
 from bonsax.typing import Array
@@ -79,7 +81,7 @@ class TestPlot:
         assert "is_battery_" in figure.svg and "? Selector" in figure.svg
         assert figure.svg.count(">condition</text>") == 2
         assert " done" not in figure.svg
-        assert '"statuses": null' in figure.html
+        assert '"ticks": []' in figure.html
 
     def test_tick(self):
         """A tick captions each reached node with its status and fades the nodes it skipped."""
@@ -103,10 +105,9 @@ class TestPlot:
         """The page lists obs, memory and the action, showing what the tick changed in memory."""
         figure = plot(robot, jnp.array(0.1), memory)
 
-        assert '<div class="row changed"><span class="k">charging</span>' in figure.html
-        assert "False → True" in figure.html
-        assert '<span class="k">timer</span><span class="v">0</span>' in figure.html
-        assert "<h3>action</h3>" in figure.html and "[-1. -1.]" in figure.html
+        assert '"obs": [["", "0.1", false]]' in figure.html
+        assert '["charging", "False → True", true], ["timer", "0", false]' in figure.html
+        assert '"action": [["", "[-1. -1.]", false]]' in figure.html
 
     def test_any_tree(self, key):
         """Stochastic, stateful and user-defined nodes all draw, with their own colours."""
@@ -135,6 +136,58 @@ class TestPlot:
         """A batch of ticks is rejected with the fix."""
         with pytest.raises(ValueError, match="Index one element first"):
             plot(Tree(Condition(is_battery_low), jnp.zeros(3)), jnp.zeros(3), memory)
+
+
+class TestAnimate:
+    observations = [jnp.array(0.5), jnp.array(0.1), jnp.array(0.1)]
+    memories = [memory, memory, memory._replace(charging=jnp.array(True))]
+
+    def test_one_tick_per_step(self):
+        """An episode holds each step's statuses and fields, and draws the first step."""
+        figure = animate(robot, self.observations, self.memories)
+
+        assert figure.html.count('"statuses"') == 3
+        assert figure.html.count('["charging", "False → True", true]') == 1
+        assert '["charging", "True", false]' in figure.html
+        assert figure.html.count(" done") >= 5
+
+    def test_matches_plot(self):
+        """Each step of an episode holds what `plot` gives for that step alone."""
+        episode = animate(robot, self.observations, self.memories).html
+        tick = plot(robot, self.observations[1], self.memories[1]).html
+
+        assert tick[tick.index('"ticks": [') + 10 : tick.index("]}</script>")] in episode
+
+    def test_keys(self, key):
+        """A stochastic tree takes one key per step."""
+        tree = Tree(RandomSelector(Action(go_to_charger), Action(go_to_target)), jnp.zeros(2))
+        keys = jax.random.split(key, 3)
+
+        figure = animate(tree, self.observations, self.memories, keys=keys)
+
+        assert figure.html.count('"statuses"') == 3
+
+    def test_stacked(self):
+        """A stacked pytree is rejected with the way to split it."""
+        with pytest.raises(TypeError, match="Split a stacked pytree"):
+            animate(robot, jnp.zeros(3), self.memories)  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="memories as a list"):
+            animate(robot, self.observations, memory)
+
+    def test_lengths(self):
+        """Lists of different lengths, or no steps at all, are rejected with the counts."""
+        with pytest.raises(ValueError, match="3 observations, 2 memories"):
+            animate(robot, self.observations, self.memories[:2])
+        with pytest.raises(ValueError, match="at least one step"):
+            animate(robot, [], [])
+
+    def test_svg(self, tmp_path):
+        """An episode saves as a page but not as SVG."""
+        figure = animate(robot, self.observations, self.memories)
+        figure.save(tmp_path / "episode.html")
+
+        with pytest.raises(ValueError, match="Use a path ending .html"):
+            figure.save(tmp_path / "episode.svg")
 
 
 class TestFigure:

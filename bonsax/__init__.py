@@ -18,7 +18,7 @@ from .nodes import (
     Timeout,
     Write,
 )
-from .plot import plot
+from .plot import animate, plot
 from .tree import FAILURE, RUNNING, SKIPPED, SUCCESS, Node, Tree
 
 __version__ = version("bonsax")
@@ -44,5 +44,6 @@ __all__ = [
     "Timeout",
     "Tree",
     "Write",
+    "animate",
     "plot",
 ]

@@ -1,13 +1,14 @@
-"""Tree plots, behind `plot(tree)` and `plot(tree, obs, memory)`.
+"""Tree plots, behind `plot(tree)`, `plot(tree, obs, memory)` and `animate`.
 
 Functions:
-    plot    Draw a tree, or one tick of it.
+    plot     Draw a tree, or one tick of it.
+    animate  Draw an episode of ticks.
 
 Classes:
-    Figure  A drawn tree that opens in a browser and saves as interactive HTML or static SVG.
+    Figure   A drawn tree that opens in a browser and saves as interactive HTML or static SVG.
 
 The tree is laid out and drawn as SVG in Python, so an SVG needs no browser.
-`plot.html` wraps that SVG with the replay, pan and zoom controls.
+`plot.html` wraps that SVG with the replay, pan and zoom controls and the field panels.
 """
 
 import dataclasses
@@ -15,6 +16,7 @@ import json
 import sys
 import tempfile
 import webbrowser
+from collections.abc import Sequence
 from html import escape
 from pathlib import Path
 
@@ -24,7 +26,7 @@ import numpy as np
 from .display import _SYMBOLS, background, walk
 from .nodes import Composite, Decorator, Leaf
 from .tree import FAILURE, RUNNING, SKIPPED, SUCCESS, Tree
-from .typing import PRNGKey, PyTree
+from .typing import Array, PRNGKey, PyTree
 
 # The word written under a node for each status it can finish with
 _STATUSES = {FAILURE: "failure", SUCCESS: "success", RUNNING: "running"}
@@ -92,6 +94,8 @@ class Figure:
             raise ValueError(
                 f"Cannot save a figure as {suffix!r}. Use a path ending .html or .svg."
             )
+        if suffix == ".svg" and not self.svg:
+            raise ValueError("An episode cannot be saved as SVG. Use a path ending .html.")
 
         Path(path).write_text(self.html if suffix == ".html" else self.svg, encoding="utf-8")
 
@@ -100,8 +104,8 @@ class Figure:
         return f'<iframe srcdoc="{escape(self.html)}" style="{style}"></iframe>'
 
 
-def _fields(title: str, tree: PyTree, changed: PyTree = None) -> str:
-    """Return an HTML panel listing a pytree's fields, marking those that differ in `changed`."""
+def _fields(tree: PyTree, changed: PyTree = None) -> list[tuple[str, str, bool]]:
+    """List a pytree's fields as name, value and whether the value differs in `changed`."""
     leaves = jax.tree_util.tree_flatten_with_path(tree)[0]
     after = [None] * len(leaves) if changed is None else jax.tree.leaves(changed)
 
@@ -114,46 +118,39 @@ def _fields(title: str, tree: PyTree, changed: PyTree = None) -> str:
 
     rows = []
     for (path, before), new in zip(leaves, after):
-        name = jax.tree_util.keystr(path).lstrip(".")
         differs = new is not None and not np.array_equal(np.asarray(before), np.asarray(new))
         value = f"{show(before)} → {show(new)}" if differs else show(before)
-        key = f'<span class="k">{escape(name)}</span>' if name else ""
-        rows.append(
-            f'<div class="row{" changed" if differs else ""}">'
-            f'{key}<span class="v">{escape(value)}</span></div>'
+        rows.append((jax.tree_util.keystr(path).lstrip("."), value, differs))
+
+    return rows
+
+
+def _record(
+    tree: Tree,
+    obs: PyTree,
+    memory: PyTree,
+    visited: tuple,
+) -> tuple[list[int], dict[str, list]]:
+    """Turn the result of visiting the root into each node's status and the tick's fields."""
+    status, action, after, below = visited
+    count = len(walk(tree)) - 1
+    if np.ndim(status) > 0:
+        raise ValueError("A tick must be a single one, but got a batch. Index one element first.")
+    if len(below) != count:
+        raise ValueError(
+            f"The tree has {count} nodes but reported {len(below)} statuses. "
+            "Return every child's statuses from visit."
         )
 
-    return f"<section><h3>{title}</h3>{''.join(rows)}</section>"
+    fields = {"obs": _fields(obs), "memory": _fields(memory, after), "action": _fields(action)}
+
+    return [int(status), *(int(s) for s in below)], fields
 
 
-def plot(
-    tree: Tree,
-    obs: PyTree = None,
-    memory: PyTree = None,
-    *,
-    key: PRNGKey | None = None,
-) -> Figure:
-    """Draw a tree's structure, or one tick of it when given what `select` takes.
-
-    >>> plot(tree).save("robot.svg")
-    >>> plot(tree, obs, memory).save("robot.html")
-    """
+def _figure(tree: Tree, ticks: list[tuple[list[int], dict[str, list]]]) -> Figure:
+    """Draw a tree and its ticks, if any, as a figure. The drawing shows the first tick."""
     rows = walk(tree)
     count = len(rows)
-
-    # A tick gives each node's status, and the fields it started and ended with
-    statuses, panels = None, ""
-    if obs is not None or memory is not None:
-        status, action, after, below = tree.root.visit(obs, memory, tree.default_action, True, key)
-        if np.ndim(status) > 0:
-            raise ValueError("plot draws one tick, but got a batch. Index one element first.")
-        if len(below) != count - 1:
-            raise ValueError(
-                f"The tree has {count - 1} nodes but reported {len(below)} statuses. "
-                "Return every child's statuses from visit."
-            )
-        statuses = [int(status), *(int(s) for s in below)]
-        panels = _fields("obs", obs) + _fields("memory", memory, after) + _fields("action", action)
 
     # Each node's parent is the nearest earlier row one level up
     parents, latest = [], {}
@@ -203,7 +200,7 @@ def plot(
 
     edges, drawn = [], []
     for i, (_, node) in enumerate(rows):
-        status = None if statuses is None else statuses[i]
+        status = ticks[0][0][i] if ticks else None
         skipped = " skipped" if status == SKIPPED else ""
         x, y, w, h = centres[i] - widths[i] / 2, tops[i], widths[i], heights[i]
 
@@ -248,10 +245,70 @@ def plot(
         f'<rect class="bg" width="100%" height="100%"/>{"".join(edges)}{"".join(drawn)}</svg>'
     )
 
-    data = {"parents": parents, "statuses": statuses, "skipped": SKIPPED, "words": _STATUSES}
+    data = {"parents": parents, "skipped": SKIPPED, "words": _STATUSES}
     data |= {"names": names, "families": families, "kinds": kinds}
+    data["ticks"] = [{"statuses": statuses, "fields": fields} for statuses, fields in ticks]
     template = Path(__file__).with_name("plot.html").read_text(encoding="utf-8")
-    html = template.replace("{{svg}}", svg).replace("{{panels}}", panels)
-    html = html.replace("{{data}}", json.dumps(data).replace("</", "<\\/"))
+    html = template.replace("{{svg}}", svg)
+    html = html.replace("{{data}}", json.dumps(data, ensure_ascii=False).replace("</", "<\\/"))
 
-    return Figure(svg, html)
+    # An episode has no single picture, so only a tree or one tick keeps its SVG
+    return Figure(svg if len(ticks) < 2 else "", html)
+
+
+def plot(
+    tree: Tree,
+    obs: PyTree = None,
+    memory: PyTree = None,
+    *,
+    key: PRNGKey | None = None,
+) -> Figure:
+    """Draw a tree's structure, or one tick of it when given what `select` takes.
+
+    >>> plot(tree).show()
+    >>> plot(tree, obs, memory).save("robot.html")
+    """
+    if obs is None and memory is None:
+        return _figure(tree, [])
+
+    visited = tree.root.visit(obs, memory, tree.default_action, True, key)
+
+    return _figure(tree, [_record(tree, obs, memory, visited)])
+
+
+def animate(
+    tree: Tree,
+    observations: Sequence[PyTree],
+    memories: Sequence[PyTree],
+    *,
+    keys: Sequence[PRNGKey] | Array | None = None,
+) -> Figure:
+    """Draw an episode, from lists of what `select` took at each step.
+
+    >>> animate(tree, observations, memories).show()
+    >>> animate(tree, observations, memories, keys=keys).save("episode.html")
+    """
+    for name, steps in (("observations", observations), ("memories", memories)):
+        if type(steps) not in (list, tuple):
+            raise TypeError(
+                f"animate takes {name} as a list with one entry per step. Split a stacked pytree "
+                f"with [jax.tree.map(lambda x: x[t], {name}) for t in range(steps)]."
+            )
+    each = [None] * len(observations) if keys is None else list(keys)
+    if not len(observations) == len(memories) == len(each) or not observations:
+        raise ValueError(
+            f"animate got {len(observations)} observations, {len(memories)} memories and "
+            f"{len(each)} keys. Pass one of each per step, for at least one step."
+        )
+
+    # One compiled tick serves every step
+    @jax.jit
+    def tick(obs: PyTree, memory: PyTree, key: PRNGKey | None) -> tuple:
+        return tree.root.visit(obs, memory, tree.default_action, True, key)
+
+    ticks = [
+        _record(tree, obs, memory, tick(obs, memory, key))
+        for obs, memory, key in zip(observations, memories, each)
+    ]
+
+    return _figure(tree, ticks)
