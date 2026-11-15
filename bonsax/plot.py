@@ -1,4 +1,4 @@
-"""Tree plots, behind `plot(tree)`, `plot(tree, obs, memory)` and `animate`.
+"""Tree plots, behind `plot(tree)`, `plot(tree, obs, blackboard)` and `animate`.
 
 Functions:
     plot     Draw a tree, or one tick of it.
@@ -63,7 +63,7 @@ _STYLE = f"""
 class Figure:
     """A drawn tree. Saves as interactive HTML or static SVG, and displays in notebooks.
 
-    >>> figure = plot(tree, obs, memory)
+    >>> figure = plot(tree, obs, blackboard)
     >>> figure.show()
     >>> figure.save("robot.html")
     >>> figure.save("robot.svg")
@@ -128,7 +128,7 @@ def _fields(tree: PyTree, changed: PyTree = None) -> list[tuple[str, str, bool]]
 def _record(
     tree: Tree,
     obs: PyTree,
-    memory: PyTree,
+    blackboard: PyTree,
     visited: tuple,
 ) -> tuple[list[int], dict[str, list]]:
     """Turn the result of visiting the root into each node's status and the tick's fields."""
@@ -142,7 +142,11 @@ def _record(
             "Return every child's statuses from visit."
         )
 
-    fields = {"obs": _fields(obs), "memory": _fields(memory, after), "action": _fields(action)}
+    fields = {
+        "obs": _fields(obs),
+        "blackboard": _fields(blackboard, after),
+        "action": _fields(action),
+    }
 
     return [int(status), *(int(s) for s in below)], fields
 
@@ -259,56 +263,56 @@ def _figure(tree: Tree, ticks: list[tuple[list[int], dict[str, list]]]) -> Figur
 def plot(
     tree: Tree,
     obs: PyTree = None,
-    memory: PyTree = None,
+    blackboard: PyTree = None,
     *,
     key: PRNGKey | None = None,
 ) -> Figure:
     """Draw a tree's structure, or one tick of it when given what `select` takes.
 
     >>> plot(tree).show()
-    >>> plot(tree, obs, memory).save("robot.html")
+    >>> plot(tree, obs, blackboard).save("robot.html")
     """
-    if obs is None and memory is None:
+    if obs is None and blackboard is None:
         return _figure(tree, [])
 
-    visited = tree.root.visit(obs, memory, tree.default_action, True, key)
+    visited = tree.root.visit(obs, blackboard, tree.default_action, True, key)
 
-    return _figure(tree, [_record(tree, obs, memory, visited)])
+    return _figure(tree, [_record(tree, obs, blackboard, visited)])
 
 
 def animate(
     tree: Tree,
     observations: Sequence[PyTree],
-    memories: Sequence[PyTree],
+    blackboards: Sequence[PyTree],
     *,
     keys: Sequence[PRNGKey] | Array | None = None,
 ) -> Figure:
     """Draw an episode, from lists of what `select` took at each step.
 
-    >>> animate(tree, observations, memories).show()
-    >>> animate(tree, observations, memories, keys=keys).save("episode.html")
+    >>> animate(tree, observations, blackboards).show()
+    >>> animate(tree, observations, blackboards, keys=keys).save("episode.html")
     """
-    for name, steps in (("observations", observations), ("memories", memories)):
+    for name, steps in (("observations", observations), ("blackboards", blackboards)):
         if type(steps) not in (list, tuple):
             raise TypeError(
                 f"animate takes {name} as a list with one entry per step. Split a stacked pytree "
                 f"with [jax.tree.map(lambda x: x[t], {name}) for t in range(steps)]."
             )
     each = [None] * len(observations) if keys is None else list(keys)
-    if not len(observations) == len(memories) == len(each) or not observations:
+    if not len(observations) == len(blackboards) == len(each) or not observations:
         raise ValueError(
-            f"animate got {len(observations)} observations, {len(memories)} memories and "
+            f"animate got {len(observations)} observations, {len(blackboards)} blackboards and "
             f"{len(each)} keys. Pass one of each per step, for at least one step."
         )
 
     # One compiled tick serves every step
     @jax.jit
-    def tick(obs: PyTree, memory: PyTree, key: PRNGKey | None) -> tuple:
-        return tree.root.visit(obs, memory, tree.default_action, True, key)
+    def tick(obs: PyTree, blackboard: PyTree, key: PRNGKey | None) -> tuple:
+        return tree.root.visit(obs, blackboard, tree.default_action, True, key)
 
     ticks = [
-        _record(tree, obs, memory, tick(obs, memory, key))
-        for obs, memory, key in zip(observations, memories, each)
+        _record(tree, obs, blackboard, tick(obs, blackboard, key))
+        for obs, blackboard, key in zip(observations, blackboards, each)
     ]
 
     return _figure(tree, ticks)

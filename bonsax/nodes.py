@@ -3,7 +3,7 @@
 Leaves:
     Condition  Succeeds when a function returns true.
     Action     Produces an action from a function, optionally running until a condition holds.
-    Write      Updates memory from a function.
+    Write      Updates the blackboard from a function.
 
 Composites:
     Sequence   Ticks children in order until one does not succeed.
@@ -28,9 +28,9 @@ Bases:
 
 Every node belongs to one of these three families. Subclass one to write your own.
 
-Leaf functions take `(obs, memory)`, plus `key` and `action` if they declare them.
+Leaf functions take `(obs, blackboard)`, plus `key` and `action` if they declare them.
 A function that declares `action` receives the action so far, so it can change part of it.
-Stateful decorators keep a counter in a memory field the user names.
+Stateful decorators keep a counter in a blackboard field the user names.
 """
 
 import dataclasses
@@ -45,11 +45,11 @@ from .typing import Array, Bool, Int, PRNGKey, PyTree
 
 
 class Leaf(Node):
-    """Base for nodes that wrap a function `fn(obs, memory)`.
+    """Base for nodes that wrap a function `fn(obs, blackboard)`.
 
     >>> class Probe(Leaf):
-    ...     def tick(self, obs, memory):
-    ...         return jnp.where(self.fn(obs, memory), SUCCESS, RUNNING), None, memory
+    ...     def tick(self, obs, blackboard):
+    ...         return jnp.where(self.fn(obs, blackboard), SUCCESS, RUNNING), None, blackboard
     """
 
     fn: Callable
@@ -59,9 +59,9 @@ class Leaf(Node):
 
 
 class Condition(Leaf):
-    """Succeed when `fn(obs, memory)` is true, fail otherwise.
+    """Succeed when `fn(obs, blackboard)` is true, fail otherwise.
 
-    >>> def is_battery_low(obs, memory):
+    >>> def is_battery_low(obs, blackboard):
     ...     return obs.battery < 0.2
     >>> node = Condition(is_battery_low)
     """
@@ -69,24 +69,24 @@ class Condition(Leaf):
     def tick(
         self,
         obs: PyTree,
-        memory: PyTree,
+        blackboard: PyTree,
         *,
         key: PRNGKey | None = None,
         action: PyTree = None,
     ) -> tuple[Int[Array, ""] | int, PyTree | None, PyTree]:
 
-        passed = _call(self.fn, obs, memory, key, action)
+        passed = _call(self.fn, obs, blackboard, key, action)
 
-        return jnp.where(passed, SUCCESS, FAILURE), None, memory
+        return jnp.where(passed, SUCCESS, FAILURE), None, blackboard
 
 
 class Action(Leaf):
-    """Produce the action `fn(obs, memory)` and succeed, or keep running until `until` holds.
+    """Produce the action `fn(obs, blackboard)` and succeed, or keep running until `until` holds.
 
-    >>> def go_to_charger(obs, memory):
+    >>> def go_to_charger(obs, blackboard):
     ...     return obs.charger - obs.position
     >>> node = Action(go_to_charger)
-    >>> def fire(obs, memory, action):
+    >>> def fire(obs, blackboard, action):
     ...     return action._replace(fire=True)  # changes one part of the action so far
     >>> node = Action(fire)
     >>> node = Action(go_to_charger, until=is_battery_full)  # RUNNING while the battery fills
@@ -97,52 +97,53 @@ class Action(Leaf):
     def tick(
         self,
         obs: PyTree,
-        memory: PyTree,
+        blackboard: PyTree,
         *,
         key: PRNGKey | None = None,
         action: PyTree = None,
     ) -> tuple[Int[Array, ""] | int, PyTree | None, PyTree]:
 
-        new_action = _call(self.fn, obs, memory, key, action)
+        new_action = _call(self.fn, obs, blackboard, key, action)
         if self.until is None:
-            return SUCCESS, new_action, memory
+            return SUCCESS, new_action, blackboard
 
-        finished = _call(self.until, obs, memory, key, action)
+        finished = _call(self.until, obs, blackboard, key, action)
 
-        return jnp.where(finished, SUCCESS, RUNNING), new_action, memory
+        return jnp.where(finished, SUCCESS, RUNNING), new_action, blackboard
 
 
 class Write(Leaf):
-    """Replace memory with `fn(obs, memory)` and succeed.
+    """Replace the blackboard with `fn(obs, blackboard)` and succeed.
 
-    >>> def start_charging(obs, memory):
-    ...     return memory._replace(charging=True)
+    >>> def start_charging(obs, blackboard):
+    ...     return blackboard._replace(charging=True)
     >>> node = Write(start_charging)
     """
 
     def tick(
         self,
         obs: PyTree,
-        memory: PyTree,
+        blackboard: PyTree,
         *,
         key: PRNGKey | None = None,
         action: PyTree = None,
     ) -> tuple[Int[Array, ""] | int, PyTree | None, PyTree]:
 
-        return SUCCESS, None, _call(self.fn, obs, memory, key, action)
+        return SUCCESS, None, _call(self.fn, obs, blackboard, key, action)
 
 
 class Composite(Node):
     """Base for nodes with ordered children, visited in turn while each returns `proceed`.
 
     >>> class All(Composite, init=False):
-    ...     def visit(self, obs, memory, action, reached, key):
+    ...     def visit(self, obs, blackboard, action, reached, key):
     ...         statuses = []
     ...         for child in self.children:
-    ...             _, action, memory, below = child.visit(obs, memory, action, reached, key)
+    ...             visited = child.visit(obs, blackboard, action, reached, key)
+    ...             _, action, blackboard, below = visited
     ...             statuses += below
     ...         status = jnp.asarray(SUCCESS)
-    ...         return status, action, memory, [jnp.where(reached, status, SKIPPED), *statuses]
+    ...         return status, action, blackboard, [jnp.where(reached, status, SKIPPED), *statuses]
     """
 
     children: tuple[Node, ...]
@@ -162,7 +163,7 @@ class Composite(Node):
     def visit(
         self,
         obs: PyTree,
-        memory: PyTree,
+        blackboard: PyTree,
         action: PyTree,
         reached: Bool[Array, ""] | bool,
         key: PRNGKey | None,
@@ -174,15 +175,15 @@ class Composite(Node):
 
         for i, child in enumerate(self.children):
             child_key = None if key is None else jax.random.fold_in(key, i)
-            child_status, action, memory, child_statuses = child.visit(
-                obs, memory, action, reached, child_key
+            child_status, action, blackboard, child_statuses = child.visit(
+                obs, blackboard, action, reached, child_key
             )
             # The composite reports the status of the last child it reached
             status = jnp.where(reached, child_status, status)
             reached = reached & (child_status == self.proceed)
             statuses += child_statuses
 
-        return status, action, memory, [jnp.where(entered, status, SKIPPED), *statuses]
+        return status, action, blackboard, [jnp.where(entered, status, SKIPPED), *statuses]
 
 
 class Sequence(Composite, init=False):
@@ -208,19 +209,20 @@ def _visit_one(
     weights: Array,
     pick: Callable,
     obs: PyTree,
-    memory: PyTree,
+    blackboard: PyTree,
     action: PyTree,
     reached: Bool[Array, ""] | bool,
     key: PRNGKey | None,
 ) -> tuple[Int[Array, ""], PyTree, PyTree, list[Int[Array, ""]]]:
     """Visit the children of `node`, keeping only the one `pick` chooses by weight."""
     if not node.children:
-        return jnp.asarray(FAILURE), action, memory, [jnp.where(reached, FAILURE, SKIPPED)]
+        return jnp.asarray(FAILURE), action, blackboard, [jnp.where(reached, FAILURE, SKIPPED)]
 
-    # A first pass from one shared memory finds which children fail, keeping no results
+    # A first pass from one shared blackboard finds which children fail, keeping no results
     keys = [None if key is None else jax.random.fold_in(key, i) for i in range(len(node.children))]
     tried = [
-        child.visit(obs, memory, action, reached, keys[i]) for i, child in enumerate(node.children)
+        child.visit(obs, blackboard, action, reached, keys[i])
+        for i, child in enumerate(node.children)
     ]
     statuses = jnp.stack([visit[0] for visit in tried])
     failed = statuses == FAILURE
@@ -232,18 +234,20 @@ def _visit_one(
     below = []
     for i, child in enumerate(node.children):
         chosen = reached & ~failed.all() & (choice == i)
-        _, action, memory, child_statuses = child.visit(obs, memory, action, chosen, keys[i])
+        _, action, blackboard, child_statuses = child.visit(
+            obs, blackboard, action, chosen, keys[i]
+        )
         # Failed children report the statuses that made them fail
         below += [jnp.where(failed[i], a, b) for a, b in zip(tried[i][3], child_statuses)]
 
-    return status, action, memory, [jnp.where(reached, status, SKIPPED), *below]
+    return status, action, blackboard, [jnp.where(reached, status, SKIPPED), *below]
 
 
 class RandomSelector(Composite, init=False):
     """Tick one child, sampled by `logits` from those that do not fail. Fails if all do.
 
     >>> explore = RandomSelector(Action(wander), Action(go_to_target), logits=jnp.array([0.0, 2.0]))
-    >>> action, memory = Tree(explore, default_action).select(obs, memory, key=key)
+    >>> action, blackboard = Tree(explore, default_action).select(obs, blackboard, key=key)
     """
 
     logits: Array | Callable | None
@@ -257,7 +261,7 @@ class RandomSelector(Composite, init=False):
     def visit(
         self,
         obs: PyTree,
-        memory: PyTree,
+        blackboard: PyTree,
         action: PyTree,
         reached: Bool[Array, ""] | bool,
         key: PRNGKey | None,
@@ -266,19 +270,19 @@ class RandomSelector(Composite, init=False):
         if key is None:
             raise ValueError("RandomSelector needs a random key. Pass key=... to Tree.select.")
 
-        logits = self.logits(obs, memory) if callable(self.logits) else self.logits
+        logits = self.logits(obs, blackboard) if callable(self.logits) else self.logits
         logits = jnp.zeros(len(self.children)) if logits is None else logits
         sample = functools.partial(
             jax.random.categorical, jax.random.fold_in(key, len(self.children))
         )
 
-        return _visit_one(self, logits, sample, obs, memory, action, reached, key)
+        return _visit_one(self, logits, sample, obs, blackboard, action, reached, key)
 
 
 class UtilitySelector(Composite, init=False):
     """Tick the child with the highest of `scores` among those that do not fail. Fails if all do.
 
-    >>> def score_needs(obs, memory):
+    >>> def score_needs(obs, blackboard):
     ...     return jnp.stack([1.0 - obs.battery, obs.gems_in_view])
     >>> behaviour = UtilitySelector(recharge, collect_gems, scores=score_needs)
     """
@@ -294,15 +298,15 @@ class UtilitySelector(Composite, init=False):
     def visit(
         self,
         obs: PyTree,
-        memory: PyTree,
+        blackboard: PyTree,
         action: PyTree,
         reached: Bool[Array, ""] | bool,
         key: PRNGKey | None,
     ) -> tuple[Int[Array, ""], PyTree, PyTree, list[Int[Array, ""]]]:
 
-        scores = self.scores(obs, memory) if callable(self.scores) else self.scores
+        scores = self.scores(obs, blackboard) if callable(self.scores) else self.scores
 
-        return _visit_one(self, scores, jnp.argmax, obs, memory, action, reached, key)
+        return _visit_one(self, scores, jnp.argmax, obs, blackboard, action, reached, key)
 
 
 class Parallel(Composite, init=False):
@@ -323,7 +327,7 @@ class Parallel(Composite, init=False):
     def visit(
         self,
         obs: PyTree,
-        memory: PyTree,
+        blackboard: PyTree,
         action: PyTree,
         reached: Bool[Array, ""] | bool,
         key: PRNGKey | None,
@@ -332,8 +336,8 @@ class Parallel(Composite, init=False):
         statuses, below = [], []
         for i, child in enumerate(self.children):
             child_key = None if key is None else jax.random.fold_in(key, i)
-            child_status, action, memory, child_statuses = child.visit(
-                obs, memory, action, reached, child_key
+            child_status, action, blackboard, child_statuses = child.visit(
+                obs, blackboard, action, reached, child_key
             )
             statuses.append(child_status)
             below += child_statuses
@@ -346,17 +350,18 @@ class Parallel(Composite, init=False):
         status = jnp.where(failed > len(self.children) - needed, FAILURE, RUNNING)
         status = jnp.where(succeeded >= needed, SUCCESS, status)
 
-        return status, action, memory, [jnp.where(reached, status, SKIPPED), *below]
+        return status, action, blackboard, [jnp.where(reached, status, SKIPPED), *below]
 
 
 class Decorator(Node):
     """Base for nodes that wrap one child, changing its result or when it runs.
 
     >>> class ForceSuccess(Decorator):
-    ...     def visit(self, obs, memory, action, reached, key):
-    ...         _, action, memory, below = self.child.visit(obs, memory, action, reached, key)
+    ...     def visit(self, obs, blackboard, action, reached, key):
+    ...         visited = self.child.visit(obs, blackboard, action, reached, key)
+    ...         _, action, blackboard, below = visited
     ...         status = jnp.asarray(SUCCESS)
-    ...         return status, action, memory, [jnp.where(reached, status, SKIPPED), *below]
+    ...         return status, action, blackboard, [jnp.where(reached, status, SKIPPED), *below]
     """
 
     child: Node
@@ -371,16 +376,18 @@ class Invert(Decorator):
     def visit(
         self,
         obs: PyTree,
-        memory: PyTree,
+        blackboard: PyTree,
         action: PyTree,
         reached: Bool[Array, ""] | bool,
         key: PRNGKey | None,
     ) -> tuple[Int[Array, ""], PyTree, PyTree, list[Int[Array, ""]]]:
 
-        status, action, memory, statuses = self.child.visit(obs, memory, action, reached, key)
+        status, action, blackboard, statuses = self.child.visit(
+            obs, blackboard, action, reached, key
+        )
         status = jnp.select([status == SUCCESS, status == FAILURE], [FAILURE, SUCCESS], status)
 
-        return status, action, memory, [jnp.where(reached, status, SKIPPED), *statuses]
+        return status, action, blackboard, [jnp.where(reached, status, SKIPPED), *statuses]
 
 
 class Succeed(Decorator):
@@ -392,16 +399,18 @@ class Succeed(Decorator):
     def visit(
         self,
         obs: PyTree,
-        memory: PyTree,
+        blackboard: PyTree,
         action: PyTree,
         reached: Bool[Array, ""] | bool,
         key: PRNGKey | None,
     ) -> tuple[Int[Array, ""], PyTree, PyTree, list[Int[Array, ""]]]:
 
-        status, action, memory, statuses = self.child.visit(obs, memory, action, reached, key)
+        status, action, blackboard, statuses = self.child.visit(
+            obs, blackboard, action, reached, key
+        )
         status = jnp.where(status == FAILURE, SUCCESS, status)
 
-        return status, action, memory, [jnp.where(reached, status, SKIPPED), *statuses]
+        return status, action, blackboard, [jnp.where(reached, status, SKIPPED), *statuses]
 
 
 class Fail(Decorator):
@@ -413,36 +422,40 @@ class Fail(Decorator):
     def visit(
         self,
         obs: PyTree,
-        memory: PyTree,
+        blackboard: PyTree,
         action: PyTree,
         reached: Bool[Array, ""] | bool,
         key: PRNGKey | None,
     ) -> tuple[Int[Array, ""], PyTree, PyTree, list[Int[Array, ""]]]:
 
-        status, action, memory, statuses = self.child.visit(obs, memory, action, reached, key)
+        status, action, blackboard, statuses = self.child.visit(
+            obs, blackboard, action, reached, key
+        )
         status = jnp.where(status == SUCCESS, FAILURE, status)
 
-        return status, action, memory, [jnp.where(reached, status, SKIPPED), *statuses]
+        return status, action, blackboard, [jnp.where(reached, status, SKIPPED), *statuses]
 
 
-def _get(memory: PyTree, name: str, node: Node) -> Array:
-    """Read the counter a stateful decorator keeps in the memory field `name`."""
+def _get(blackboard: PyTree, name: str, node: Node) -> Array:
+    """Read the counter a stateful decorator keeps in the blackboard field `name`."""
     try:
-        return jnp.asarray(memory[name] if isinstance(memory, dict) else getattr(memory, name))
+        return jnp.asarray(
+            blackboard[name] if isinstance(blackboard, dict) else getattr(blackboard, name)
+        )
     except (KeyError, AttributeError):
         raise ValueError(
-            f"{type(node).__name__} counter {name!r} is not a field of memory. "
+            f"{type(node).__name__} counter {name!r} is not a field of the blackboard. "
             "Add an integer field with that name."
         ) from None
 
 
-def _set(memory: PyTree, name: str, value: Array) -> PyTree:
-    """Return memory with the field `name` replaced, for a dict, NamedTuple or dataclass."""
-    if isinstance(memory, dict):
-        return {**memory, name: value}
-    if hasattr(memory, "_replace"):
-        return memory._replace(**{name: value})
-    return dataclasses.replace(memory, **{name: value})
+def _set(blackboard: PyTree, name: str, value: Array) -> PyTree:
+    """Return the blackboard with the field `name` replaced, for a dict, NamedTuple or dataclass."""
+    if isinstance(blackboard, dict):
+        return {**blackboard, name: value}
+    if hasattr(blackboard, "_replace"):
+        return blackboard._replace(**{name: value})
+    return dataclasses.replace(blackboard, **{name: value})
 
 
 class Cooldown(Decorator):
@@ -459,15 +472,17 @@ class Cooldown(Decorator):
     def visit(
         self,
         obs: PyTree,
-        memory: PyTree,
+        blackboard: PyTree,
         action: PyTree,
         reached: Bool[Array, ""] | bool,
         key: PRNGKey | None,
     ) -> tuple[Int[Array, ""], PyTree, PyTree, list[Int[Array, ""]]]:
 
-        remaining = _get(memory, self.counter, self)
+        remaining = _get(blackboard, self.counter, self)
         ready = remaining <= 0
-        status, action, memory, below = self.child.visit(obs, memory, action, reached & ready, key)
+        status, action, blackboard, below = self.child.visit(
+            obs, blackboard, action, reached & ready, key
+        )
         status = jnp.where(ready, status, FAILURE)
 
         # The counter is written even where this node is not reached, so time keeps passing
@@ -475,9 +490,9 @@ class Cooldown(Decorator):
         waited = jnp.where(counting, jnp.maximum(remaining - 1, 0), remaining)
         started = reached & ready & (status == SUCCESS)
         remaining = jnp.where(started, self.steps, waited).astype(remaining.dtype)
-        memory = _set(memory, self.counter, remaining)
+        blackboard = _set(blackboard, self.counter, remaining)
 
-        return status, action, memory, [jnp.where(reached, status, SKIPPED), *below]
+        return status, action, blackboard, [jnp.where(reached, status, SKIPPED), *below]
 
 
 class Timeout(Decorator):
@@ -492,26 +507,26 @@ class Timeout(Decorator):
     def visit(
         self,
         obs: PyTree,
-        memory: PyTree,
+        blackboard: PyTree,
         action: PyTree,
         reached: Bool[Array, ""] | bool,
         key: PRNGKey | None,
     ) -> tuple[Int[Array, ""], PyTree, PyTree, list[Int[Array, ""]]]:
 
-        elapsed = _get(memory, self.counter, self)
+        elapsed = _get(blackboard, self.counter, self)
         expired = elapsed >= self.steps
-        status, action, memory, below = self.child.visit(
-            obs, memory, action, reached & ~expired, key
+        status, action, blackboard, below = self.child.visit(
+            obs, blackboard, action, reached & ~expired, key
         )
         status = jnp.where(expired, FAILURE, status)
 
         # The count restarts whenever the child is not running, including where it is not reached
         running = reached & (status == RUNNING)
-        memory = _set(
-            memory, self.counter, jnp.where(running, elapsed + 1, 0).astype(elapsed.dtype)
+        blackboard = _set(
+            blackboard, self.counter, jnp.where(running, elapsed + 1, 0).astype(elapsed.dtype)
         )
 
-        return status, action, memory, [jnp.where(reached, status, SKIPPED), *below]
+        return status, action, blackboard, [jnp.where(reached, status, SKIPPED), *below]
 
 
 class Repeat(Decorator):
@@ -526,14 +541,14 @@ class Repeat(Decorator):
     def visit(
         self,
         obs: PyTree,
-        memory: PyTree,
+        blackboard: PyTree,
         action: PyTree,
         reached: Bool[Array, ""] | bool,
         key: PRNGKey | None,
     ) -> tuple[Int[Array, ""], PyTree, PyTree, list[Int[Array, ""]]]:
 
-        count = _get(memory, self.counter, self)
-        status, action, memory, below = self.child.visit(obs, memory, action, reached, key)
+        count = _get(blackboard, self.counter, self)
+        status, action, blackboard, below = self.child.visit(obs, blackboard, action, reached, key)
 
         count = count + (reached & (status == SUCCESS))
         finished = count >= self.times
@@ -541,9 +556,11 @@ class Repeat(Decorator):
 
         # The count starts again once the repeat finishes or fails, and holds where not reached
         restart = reached & (finished | (status == FAILURE))
-        memory = _set(memory, self.counter, jnp.where(restart, 0, count).astype(count.dtype))
+        blackboard = _set(
+            blackboard, self.counter, jnp.where(restart, 0, count).astype(count.dtype)
+        )
 
-        return status, action, memory, [jnp.where(reached, status, SKIPPED), *below]
+        return status, action, blackboard, [jnp.where(reached, status, SKIPPED), *below]
 
 
 class Retry(Decorator):
@@ -558,14 +575,14 @@ class Retry(Decorator):
     def visit(
         self,
         obs: PyTree,
-        memory: PyTree,
+        blackboard: PyTree,
         action: PyTree,
         reached: Bool[Array, ""] | bool,
         key: PRNGKey | None,
     ) -> tuple[Int[Array, ""], PyTree, PyTree, list[Int[Array, ""]]]:
 
-        count = _get(memory, self.counter, self)
-        status, action, memory, below = self.child.visit(obs, memory, action, reached, key)
+        count = _get(blackboard, self.counter, self)
+        status, action, blackboard, below = self.child.visit(obs, blackboard, action, reached, key)
 
         count = count + (reached & (status == FAILURE))
         exhausted = count >= self.times
@@ -573,6 +590,8 @@ class Retry(Decorator):
 
         # The count starts again once the retry succeeds or gives up, and holds where not reached
         restart = reached & (exhausted | (status == SUCCESS))
-        memory = _set(memory, self.counter, jnp.where(restart, 0, count).astype(count.dtype))
+        blackboard = _set(
+            blackboard, self.counter, jnp.where(restart, 0, count).astype(count.dtype)
+        )
 
-        return status, action, memory, [jnp.where(reached, status, SKIPPED), *below]
+        return status, action, blackboard, [jnp.where(reached, status, SKIPPED), *below]

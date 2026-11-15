@@ -27,28 +27,28 @@ from bonsax import (
 from bonsax.typing import Array
 
 
-class Memory(NamedTuple):
+class Blackboard(NamedTuple):
     charging: Array
     timer: Array
 
 
-def is_charging(obs, memory):
-    return memory.charging
+def is_charging(obs, blackboard):
+    return blackboard.charging
 
 
-def is_battery_low(obs, memory):
+def is_battery_low(obs, blackboard):
     return obs < 0.2
 
 
-def start_charging(obs, memory):
-    return memory._replace(charging=jnp.array(True))
+def start_charging(obs, blackboard):
+    return blackboard._replace(charging=jnp.array(True))
 
 
-def go_to_charger(obs, memory):
+def go_to_charger(obs, blackboard):
     return -jnp.ones(2)
 
 
-def go_to_target(obs, memory):
+def go_to_target(obs, blackboard):
     return jnp.ones(2)
 
 
@@ -56,9 +56,9 @@ class Priority(Composite, init=False): ...
 
 
 class Retry(Decorator):
-    def visit(self, obs, memory, action, reached, key):
-        status, action, memory, below = self.child.visit(obs, memory, action, reached, key)
-        return status, action, memory, [jnp.where(reached, status, SKIPPED), *below]
+    def visit(self, obs, blackboard, action, reached, key):
+        status, action, blackboard, below = self.child.visit(obs, blackboard, action, reached, key)
+        return status, action, blackboard, [jnp.where(reached, status, SKIPPED), *below]
 
 
 robot = Tree(
@@ -69,7 +69,7 @@ robot = Tree(
     ),
     default_action=jnp.zeros(2),
 )
-memory = Memory(charging=jnp.array(False), timer=jnp.array(0))
+blackboard = Blackboard(charging=jnp.array(False), timer=jnp.array(0))
 
 
 class TestPlot:
@@ -85,7 +85,7 @@ class TestPlot:
 
     def test_tick(self):
         """A tick captions each reached node with its status and fades the nodes it skipped."""
-        figure = plot(robot, jnp.array(0.1), memory)
+        figure = plot(robot, jnp.array(0.1), blackboard)
 
         # The first sequence fails at its condition, so the second one runs and the last is skipped
         assert figure.svg.count(" done") == 8
@@ -96,14 +96,14 @@ class TestPlot:
 
     def test_caption_swaps(self):
         """A finished leaf shows its status in place of its kind. A skipped leaf keeps its kind."""
-        figure = plot(robot, jnp.array(0.1), memory)
+        figure = plot(robot, jnp.array(0.1), blackboard)
 
         assert ">condition</text>" not in figure.svg
         assert figure.svg.count(">action</text>") == 2
 
     def test_fields(self):
-        """The page lists obs, memory and the action, showing what the tick changed in memory."""
-        figure = plot(robot, jnp.array(0.1), memory)
+        """The page lists obs, the blackboard and the action, showing what the tick changed."""
+        figure = plot(robot, jnp.array(0.1), blackboard)
 
         assert '"obs": [["", "0.1", false]]' in figure.html
         assert '["charging", "False → True", true], ["timer", "0", false]' in figure.html
@@ -120,7 +120,7 @@ class TestPlot:
             default_action=jnp.zeros(2),
         )
 
-        figure = plot(tree, jnp.array(0.1), memory, key=key)
+        figure = plot(tree, jnp.array(0.1), blackboard, key=key)
 
         assert figure.svg.count('<g id="n') == 12
         assert "rgb(192, 204, 240)" in figure.svg
@@ -128,23 +128,23 @@ class TestPlot:
 
     def test_large_array(self):
         """A large array is listed by type and shape instead of its values."""
-        figure = plot(Tree(Action(go_to_target), jnp.zeros(2)), jnp.zeros((64, 2)), memory)
+        figure = plot(Tree(Action(go_to_target), jnp.zeros(2)), jnp.zeros((64, 2)), blackboard)
 
         assert "float32[64, 2]" in figure.html
 
     def test_batch(self):
         """A batch of ticks is rejected with the fix."""
         with pytest.raises(ValueError, match="Index one element first"):
-            plot(Tree(Condition(is_battery_low), jnp.zeros(3)), jnp.zeros(3), memory)
+            plot(Tree(Condition(is_battery_low), jnp.zeros(3)), jnp.zeros(3), blackboard)
 
 
 class TestAnimate:
     observations = [jnp.array(0.5), jnp.array(0.1), jnp.array(0.1)]
-    memories = [memory, memory, memory._replace(charging=jnp.array(True))]
+    blackboards = [blackboard, blackboard, blackboard._replace(charging=jnp.array(True))]
 
     def test_one_tick_per_step(self):
         """An episode holds each step's statuses and fields, and draws the first step."""
-        figure = animate(robot, self.observations, self.memories)
+        figure = animate(robot, self.observations, self.blackboards)
 
         assert figure.html.count('"statuses"') == 3
         assert figure.html.count('["charging", "False → True", true]') == 1
@@ -153,8 +153,8 @@ class TestAnimate:
 
     def test_matches_plot(self):
         """Each step of an episode holds what `plot` gives for that step alone."""
-        episode = animate(robot, self.observations, self.memories).html
-        tick = plot(robot, self.observations[1], self.memories[1]).html
+        episode = animate(robot, self.observations, self.blackboards).html
+        tick = plot(robot, self.observations[1], self.blackboards[1]).html
 
         assert tick[tick.index('"ticks": [') + 10 : tick.index("]}</script>")] in episode
 
@@ -163,27 +163,27 @@ class TestAnimate:
         tree = Tree(RandomSelector(Action(go_to_charger), Action(go_to_target)), jnp.zeros(2))
         keys = jax.random.split(key, 3)
 
-        figure = animate(tree, self.observations, self.memories, keys=keys)
+        figure = animate(tree, self.observations, self.blackboards, keys=keys)
 
         assert figure.html.count('"statuses"') == 3
 
     def test_stacked(self):
         """A stacked pytree is rejected with the way to split it."""
         with pytest.raises(TypeError, match="Split a stacked pytree"):
-            animate(robot, jnp.zeros(3), self.memories)  # type: ignore[arg-type]
-        with pytest.raises(TypeError, match="memories as a list"):
-            animate(robot, self.observations, memory)
+            animate(robot, jnp.zeros(3), self.blackboards)  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="blackboards as a list"):
+            animate(robot, self.observations, blackboard)
 
     def test_lengths(self):
         """Lists of different lengths, or no steps at all, are rejected with the counts."""
-        with pytest.raises(ValueError, match="3 observations, 2 memories"):
-            animate(robot, self.observations, self.memories[:2])
+        with pytest.raises(ValueError, match="3 observations, 2 blackboards"):
+            animate(robot, self.observations, self.blackboards[:2])
         with pytest.raises(ValueError, match="at least one step"):
             animate(robot, [], [])
 
     def test_svg(self, tmp_path):
         """An episode saves as a page but not as SVG."""
-        figure = animate(robot, self.observations, self.memories)
+        figure = animate(robot, self.observations, self.blackboards)
         figure.save(tmp_path / "episode.html")
 
         with pytest.raises(ValueError, match="Use a path ending .html"):
@@ -193,7 +193,7 @@ class TestAnimate:
 class TestFigure:
     def test_save(self, tmp_path):
         """A figure saves as a whole page or as the bare drawing, by suffix."""
-        figure = plot(robot, jnp.array(0.1), memory)
+        figure = plot(robot, jnp.array(0.1), blackboard)
         figure.save(tmp_path / "robot.html")
         figure.save(tmp_path / "robot.svg")
 

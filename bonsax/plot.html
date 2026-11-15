@@ -182,7 +182,7 @@ if (ticks.length) {
   }
   let timer = null, frame = null, playing = false, listed = -1;
 
-  // List the fields of the current step: obs, memory with what changed, and the action
+  // List the fields of the current step: obs, blackboard with what changed, and the action
   function list() {
     if (listed === step) return;
     listed = step;

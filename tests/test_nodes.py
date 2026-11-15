@@ -34,37 +34,37 @@ from bonsax import (
 )
 
 
-def is_positive(obs, memory):
+def is_positive(obs, blackboard):
     return obs > 0
 
 
-def has_counted(obs, memory):
-    return memory > 0
+def has_counted(obs, blackboard):
+    return blackboard > 0
 
 
-def double(obs, memory):
+def double(obs, blackboard):
     return obs * 2.0
 
 
-def negate(obs, memory):
+def negate(obs, blackboard):
     return -obs
 
 
-def noise(obs, memory, key):
+def noise(obs, blackboard, key):
     return jax.random.normal(key)
 
 
-def increment(obs, memory):
-    return memory + 1
+def increment(obs, blackboard):
+    return blackboard + 1
 
 
 class Running(Node):
-    def tick(self, obs, memory):
-        return RUNNING, None, memory
+    def tick(self, obs, blackboard):
+        return RUNNING, None, blackboard
 
 
 def tick(node, obs, *, key=None):
-    """Tick a node from zero memory and a zero default action, returning everything."""
+    """Tick a node from a zero blackboard and a zero default action, returning everything."""
     return node.visit(jnp.asarray(obs), jnp.array(0), jnp.zeros(()), True, key)
 
 
@@ -81,12 +81,12 @@ class TestCondition:
 
         assert status == FAILURE
 
-    def test_leaves_action_and_memory(self):
-        """A condition changes neither the action nor memory."""
-        _, action, memory, _ = tick(Condition(is_positive), 1.0)
+    def test_leaves_action_and_blackboard(self):
+        """A condition changes neither the action nor the blackboard."""
+        _, action, blackboard, _ = tick(Condition(is_positive), 1.0)
 
         assert action == 0.0
-        assert memory == 0
+        assert blackboard == 0
 
 
 class TestAction:
@@ -112,7 +112,7 @@ class TestAction:
     def test_wrong_shape(self):
         """An action whose shape differs from the default action raises."""
 
-        def vector(obs, memory):
+        def vector(obs, blackboard):
             return jnp.ones(2)
 
         with pytest.raises(ValueError, match=r"vector returned shape \(2,\)"):
@@ -124,25 +124,25 @@ class Controls(NamedTuple):
     fire: Array
 
 
-def go_right(obs, memory):
+def go_right(obs, blackboard):
     return Controls(move=jnp.array(1.0), fire=jnp.array(False))
 
 
-def fire(obs, memory, action):
+def fire(obs, blackboard, action):
     return action._replace(fire=jnp.array(True))
 
 
-def slow_down(obs, memory, action):
+def slow_down(obs, blackboard, action):
     return action._replace(move=action.move / 2)
 
 
-def is_firing(obs, memory, action):
+def is_firing(obs, blackboard, action):
     return action.fire
 
 
 class Brake(Node):
-    def tick(self, obs, memory, *, action):
-        return SUCCESS, action._replace(move=jnp.array(0.0)), memory
+    def tick(self, obs, blackboard, *, action):
+        return SUCCESS, action._replace(move=jnp.array(0.0)), blackboard
 
 
 class TestActionSoFar:
@@ -214,21 +214,21 @@ class TestActionUntil:
 
     def test_running_stops_sequence(self):
         """A running action ends its sequence, so later children wait."""
-        status, _, memory, _ = tick(
+        status, _, blackboard, _ = tick(
             Sequence(Action(double, until=is_positive), Write(increment)), -3.0
         )
 
         assert status == RUNNING
-        assert memory == 0
+        assert blackboard == 0
 
 
 class TestWrite:
-    def test_replaces_memory(self):
-        """A write stores its function's result in memory and succeeds."""
-        status, _, memory, _ = tick(Write(increment), 0.0)
+    def test_replaces_blackboard(self):
+        """A write stores its function's result in the blackboard and succeeds."""
+        status, _, blackboard, _ = tick(Write(increment), 0.0)
 
         assert status == SUCCESS
-        assert memory == 1
+        assert blackboard == 1
 
 
 class TestSequence:
@@ -243,24 +243,24 @@ class TestSequence:
 
     def test_stops_at_failure(self):
         """Children after a failure are skipped and their writes have no effect."""
-        status, action, memory, statuses = tick(
+        status, action, blackboard, statuses = tick(
             Sequence(Condition(is_positive), Write(increment), Action(double)), -3.0
         )
 
         assert status == FAILURE
         assert action == 0.0
-        assert memory == 0
+        assert blackboard == 0
         npt.assert_array_equal(jnp.stack(statuses), [FAILURE, FAILURE, SKIPPED, SKIPPED])
 
     def test_stops_at_running(self):
         """A running child ends the sequence with its status."""
-        status, _, memory, _ = tick(Sequence(Running(), Write(increment)), 0.0)
+        status, _, blackboard, _ = tick(Sequence(Running(), Write(increment)), 0.0)
 
         assert status == RUNNING
-        assert memory == 0
+        assert blackboard == 0
 
-    def test_memory_threads_in_order(self):
-        """A child sees memory written by an earlier child on the same tick."""
+    def test_blackboard_threads_in_order(self):
+        """A child sees the blackboard written by an earlier child on the same tick."""
         status, _, _, _ = tick(Sequence(Write(increment), Condition(has_counted)), 0.0)
 
         assert status == SUCCESS
@@ -283,7 +283,7 @@ class TestSequence:
     def test_rejects_functions(self):
         """A plain function child raises with the fix."""
         with pytest.raises(TypeError, match="Wrap functions with Condition, Action or Write"):
-            Sequence(lambda obs, memory: obs)  # type: ignore[arg-type]
+            Sequence(lambda obs, blackboard: obs)  # type: ignore[arg-type]
 
 
 class TestSelector:
@@ -335,11 +335,11 @@ class TestRandomSelector:
         node = RandomSelector(
             Condition(is_positive), Sequence(Write(increment), Condition(is_positive))
         )
-        status, action, memory, _ = tick(node, -3.0, key=key)
+        status, action, blackboard, _ = tick(node, -3.0, key=key)
 
         assert status == FAILURE
         assert action == 0.0
-        assert memory == 0
+        assert blackboard == 0
 
     def test_empty(self, key):
         """A random selector with no children fails."""
@@ -347,11 +347,11 @@ class TestRandomSelector:
 
         assert status == FAILURE
 
-    def test_keeps_only_chosen_memory(self, key):
-        """Only the chosen child's memory writes are kept."""
-        _, _, memory, _ = tick(RandomSelector(Write(increment), Write(increment)), 0.0, key=key)
+    def test_keeps_only_chosen_blackboard(self, key):
+        """Only the chosen child's blackboard writes are kept."""
+        _, _, blackboard, _ = tick(RandomSelector(Write(increment), Write(increment)), 0.0, key=key)
 
-        assert memory == 1
+        assert blackboard == 1
 
     def test_samples_every_child(self):
         """With no logits, each child that does not fail is chosen about equally often."""
@@ -372,9 +372,9 @@ class TestRandomSelector:
         npt.assert_allclose(action, -1.0)
 
     def test_logits_function(self, key):
-        """Logits can be a function of the observation and memory."""
+        """Logits can be a function of the observation and the blackboard."""
 
-        def prefer_by_sign(obs, memory):
+        def prefer_by_sign(obs, blackboard):
             return jnp.where(obs > 0, jnp.array([0.0, -jnp.inf]), jnp.array([-jnp.inf, 0.0]))
 
         node = RandomSelector(Action(double), Action(negate), logits=prefer_by_sign)
@@ -429,20 +429,20 @@ class TestInvert:
 
 
 class ForceSuccess(Decorator):
-    def visit(self, obs, memory, action, reached, key):
-        _, action, memory, below = self.child.visit(obs, memory, action, reached, key)
+    def visit(self, obs, blackboard, action, reached, key):
+        _, action, blackboard, below = self.child.visit(obs, blackboard, action, reached, key)
         status = jnp.asarray(SUCCESS)
-        return status, action, memory, [jnp.where(reached, status, SKIPPED), *below]
+        return status, action, blackboard, [jnp.where(reached, status, SKIPPED), *below]
 
 
 class All(Composite, init=False):
-    def visit(self, obs, memory, action, reached, key):
+    def visit(self, obs, blackboard, action, reached, key):
         statuses = []
         for child in self.children:
-            _, action, memory, below = child.visit(obs, memory, action, reached, key)
+            _, action, blackboard, below = child.visit(obs, blackboard, action, reached, key)
             statuses += below
         status = jnp.asarray(SUCCESS)
-        return status, action, memory, [jnp.where(reached, status, SKIPPED), *statuses]
+        return status, action, blackboard, [jnp.where(reached, status, SKIPPED), *statuses]
 
 
 class TestCustomNodes:
@@ -455,17 +455,17 @@ class TestCustomNodes:
 
     def test_composite(self):
         """A user-defined composite visits every child, even after one fails."""
-        status, action, memory, _ = tick(All(Condition(is_positive), Write(increment)), -1.0)
+        status, action, blackboard, _ = tick(All(Condition(is_positive), Write(increment)), -1.0)
 
         assert status == SUCCESS
-        assert memory == 1
+        assert blackboard == 1
 
     def test_skipped_inside_builtin(self):
         """A user-defined node that is not reached keeps its results out and reports skipped."""
         tree = Selector(Action(double), All(Write(increment)))
-        _, _, memory, statuses = tick(tree, 1.0)
+        _, _, blackboard, statuses = tick(tree, 1.0)
 
-        assert memory == 0
+        assert blackboard == 0
         npt.assert_array_equal(jnp.stack(statuses), [SUCCESS, SUCCESS, SKIPPED, SKIPPED])
 
 
@@ -487,47 +487,49 @@ class TestNesting:
         npt.assert_allclose(fallback, 3.0)
 
 
-class Memory(NamedTuple):
+class Blackboard(NamedTuple):
     timer: Array
     hits: Array
 
 
-def hit(obs, memory):
-    return memory._replace(hits=memory.hits + 1)
+def hit(obs, blackboard):
+    return blackboard._replace(hits=blackboard.hits + 1)
 
 
-def never(obs, memory):
+def never(obs, blackboard):
     return False
 
 
 def run(node, reached, *, obs=1.0, key=None):
-    """Visit a node once per entry of `reached`, carrying memory, and return statuses and memory."""
-    memory = Memory(timer=jnp.array(0), hits=jnp.array(0))
+    """Visit a node once per entry of `reached`, and return the statuses and final blackboard."""
+    blackboard = Blackboard(timer=jnp.array(0), hits=jnp.array(0))
     statuses = []
     for i, is_reached in enumerate(reached):
         tick_key = None if key is None else jax.random.fold_in(key, i)
-        status, _, memory, _ = node.visit(
-            jnp.asarray(obs), memory, jnp.zeros(()), is_reached, tick_key
+        status, _, blackboard, _ = node.visit(
+            jnp.asarray(obs), blackboard, jnp.zeros(()), is_reached, tick_key
         )
         statuses.append(int(status))
-    return statuses, memory
+    return statuses, blackboard
 
 
 class TestParallel:
     def test_all_succeed(self):
         """A parallel whose children all succeed succeeds, keeping every child's results."""
-        status, action, memory, _ = tick(Parallel(Write(increment), Action(double)), 3.0)
+        status, action, blackboard, _ = tick(Parallel(Write(increment), Action(double)), 3.0)
 
         assert status == SUCCESS
-        assert memory == 1
+        assert blackboard == 1
         npt.assert_allclose(action, 6.0)
 
     def test_failure_does_not_stop_others(self):
         """A parallel with a failing child fails, but still ticks the children after it."""
-        status, _, memory, statuses = tick(Parallel(Condition(is_positive), Write(increment)), -1.0)
+        status, _, blackboard, statuses = tick(
+            Parallel(Condition(is_positive), Write(increment)), -1.0
+        )
 
         assert status == FAILURE
-        assert memory == 1
+        assert blackboard == 1
         npt.assert_array_equal(jnp.stack(statuses), [FAILURE, FAILURE, SUCCESS])
 
     def test_running(self):
@@ -576,58 +578,60 @@ class TestParallel:
 class TestCooldown:
     def test_blocks_after_success(self):
         """A cooldown fails for `steps` ticks after its child succeeds, then lets it run again."""
-        statuses, memory = run(Cooldown(Write(hit), steps=2, counter="timer"), [True] * 7)
+        statuses, blackboard = run(Cooldown(Write(hit), steps=2, counter="timer"), [True] * 7)
 
         assert statuses == [SUCCESS, FAILURE, FAILURE, SUCCESS, FAILURE, FAILURE, SUCCESS]
-        assert memory.hits == 3
+        assert blackboard.hits == 3
 
     def test_counts_while_not_reached(self):
         """By default the cooldown keeps counting down on ticks where it is not reached."""
         node = Cooldown(Write(hit), steps=2, counter="timer")
 
-        statuses, memory = run(node, [True, False, False, True])
+        statuses, blackboard = run(node, [True, False, False, True])
 
         assert statuses[-1] == SUCCESS
-        assert memory.hits == 2
+        assert blackboard.hits == 2
 
     def test_only_when_reached(self):
         """With `only_when_reached`, ticks where the cooldown is not reached do not count."""
         node = Cooldown(Write(hit), steps=2, counter="timer", only_when_reached=True)
 
-        statuses, memory = run(node, [True, False, False, True])
+        statuses, blackboard = run(node, [True, False, False, True])
 
         assert statuses[-1] == FAILURE
-        assert memory.hits == 1
+        assert blackboard.hits == 1
 
     def test_counts_inside_random_selector(self, key):
         """A cooldown that a random selector does not choose still counts down."""
         node = RandomSelector(Cooldown(Write(hit), steps=2, counter="timer"), Action(double))
 
-        _, memory = run(node, [True] * 30, key=key)
+        _, blackboard = run(node, [True] * 30, key=key)
 
-        assert memory.hits > 1
+        assert blackboard.hits > 1
 
     def test_no_cooldown_after_failure(self):
         """A child that fails does not start the cooldown."""
         node = Cooldown(Condition(is_positive), steps=2, counter="timer")
 
-        _, memory = run(node, [True], obs=-1.0)
+        _, blackboard = run(node, [True], obs=-1.0)
 
-        assert memory.timer == 0
+        assert blackboard.timer == 0
 
-    def test_dict_memory(self):
-        """The counter can be a key of a dict memory."""
+    def test_dict_blackboard(self):
+        """The counter can be a key of a dict blackboard."""
         node = Cooldown(Action(double), steps=2, counter="timer")
 
-        _, _, memory, _ = node.visit(
+        _, _, blackboard, _ = node.visit(
             jnp.array(1.0), {"timer": jnp.array(0)}, jnp.zeros(()), True, None
         )
 
-        assert memory["timer"] == 2
+        assert blackboard["timer"] == 2
 
     def test_missing_field(self):
-        """A counter that is not a field of memory raises with the fix."""
-        with pytest.raises(ValueError, match="Cooldown counter 'timer' is not a field of memory"):
+        """A counter that is not a field of the blackboard raises with the fix."""
+        with pytest.raises(
+            ValueError, match="Cooldown counter 'timer' is not a field of the blackboard"
+        ):
             tick(Cooldown(Action(double), steps=2, counter="timer"), 1.0)
 
     def test_scan(self):
@@ -637,12 +641,12 @@ class TestCooldown:
             default_action=jnp.zeros(()),
         )
 
-        def step(memory, _):
-            action, memory = tree.select(jnp.array(1.0), memory)
-            return memory, action
+        def step(blackboard, _):
+            action, blackboard = tree.select(jnp.array(1.0), blackboard)
+            return blackboard, action
 
-        memory = Memory(timer=jnp.array(0), hits=jnp.array(0))
-        _, actions = jax.jit(lambda m: jax.lax.scan(step, m, length=6))(memory)
+        blackboard = Blackboard(timer=jnp.array(0), hits=jnp.array(0))
+        _, actions = jax.jit(lambda m: jax.lax.scan(step, m, length=6))(blackboard)
 
         npt.assert_allclose(actions, [2.0, -1.0, -1.0, 2.0, -1.0, -1.0])
 
@@ -666,29 +670,31 @@ class TestTimeout:
 
     def test_passes_through_finished_child(self):
         """A child that finishes in time keeps its status and leaves the count at zero."""
-        statuses, memory = run(Timeout(Action(double), steps=2, counter="timer"), [True])
+        statuses, blackboard = run(Timeout(Action(double), steps=2, counter="timer"), [True])
 
         assert statuses == [SUCCESS]
-        assert memory.timer == 0
+        assert blackboard.timer == 0
 
 
 class TestRepeat:
     def test_succeeds_after_enough_successes(self):
         """A repeat is running until its child has succeeded `times` times, then starts again."""
-        statuses, memory = run(Repeat(Write(hit), times=3, counter="timer"), [True] * 4)
+        statuses, blackboard = run(Repeat(Write(hit), times=3, counter="timer"), [True] * 4)
 
         assert statuses == [RUNNING, RUNNING, SUCCESS, RUNNING]
-        assert memory.hits == 4
+        assert blackboard.hits == 4
 
     def test_child_failure_fails_and_restarts(self):
         """A failing child fails the repeat and clears its count."""
         node = Repeat(Condition(is_positive), times=3, counter="timer")
-        memory = Memory(timer=jnp.array(2), hits=jnp.array(0))
+        blackboard = Blackboard(timer=jnp.array(2), hits=jnp.array(0))
 
-        status, _, memory, _ = node.visit(jnp.array(-1.0), memory, jnp.zeros(()), True, None)
+        status, _, blackboard, _ = node.visit(
+            jnp.array(-1.0), blackboard, jnp.zeros(()), True, None
+        )
 
         assert status == FAILURE
-        assert memory.timer == 0
+        assert blackboard.timer == 0
 
     def test_holds_count_when_not_reached(self):
         """Ticks where the repeat is not reached neither add to nor clear its count."""
@@ -709,12 +715,12 @@ class TestRetry:
     def test_child_success_succeeds_and_restarts(self):
         """A succeeding child succeeds the retry and clears its count."""
         node = Retry(Condition(is_positive), times=3, counter="timer")
-        memory = Memory(timer=jnp.array(2), hits=jnp.array(0))
+        blackboard = Blackboard(timer=jnp.array(2), hits=jnp.array(0))
 
-        status, _, memory, _ = node.visit(jnp.array(1.0), memory, jnp.zeros(()), True, None)
+        status, _, blackboard, _ = node.visit(jnp.array(1.0), blackboard, jnp.zeros(()), True, None)
 
         assert status == SUCCESS
-        assert memory.timer == 0
+        assert blackboard.timer == 0
 
     def test_holds_count_when_not_reached(self):
         """Ticks where the retry is not reached neither add to nor clear its count."""
@@ -749,11 +755,11 @@ class TestSucceed:
 
 class TestFail:
     def test_success_becomes_failure(self):
-        """A succeeding child is reported as failure, keeping its memory write."""
-        status, _, memory, _ = tick(Fail(Write(increment)), 0.0)
+        """A succeeding child is reported as failure, keeping its blackboard write."""
+        status, _, blackboard, _ = tick(Fail(Write(increment)), 0.0)
 
         assert status == FAILURE
-        assert memory == 1
+        assert blackboard == 1
 
     def test_running_passes_through(self):
         """A running child is still reported as running."""
@@ -762,7 +768,7 @@ class TestFail:
         assert status == RUNNING
 
 
-def prefer_second(obs, memory):
+def prefer_second(obs, blackboard):
     return jnp.stack([0.0, obs])
 
 
@@ -794,14 +800,14 @@ class TestUtilitySelector:
             scores=jnp.array([0.0, 1.0]),
         )
 
-        status, action, memory, _ = tick(node, -3.0)
+        status, action, blackboard, _ = tick(node, -3.0)
 
         assert status == FAILURE
         assert action == 0.0
-        assert memory == 0
+        assert blackboard == 0
 
     def test_scores_from_function(self):
-        """Scores given as a function are computed from obs and memory on each tick."""
+        """Scores given as a function are computed from obs and the blackboard on each tick."""
         node = UtilitySelector(Action(double), Action(negate), scores=prefer_second)
 
         _, low, _, _ = tick(node, -1.0)

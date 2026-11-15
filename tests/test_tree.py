@@ -24,15 +24,15 @@ class Scale(Node):
     gain: Array
     label: str = "scale"
 
-    def tick(self, obs, memory):
-        return SUCCESS, self.gain * obs, memory
+    def tick(self, obs, blackboard):
+        return SUCCESS, self.gain * obs, blackboard
 
 
-def is_positive(obs, memory):
+def is_positive(obs, blackboard):
     return obs > 0
 
 
-def double(obs, memory):
+def double(obs, blackboard):
     return obs * 2.0
 
 
@@ -88,18 +88,18 @@ class TestNode:
 
 class TestTree:
     def test_tick_returns_root_status(self):
-        """Tick returns the root's status with the action and memory that select returns."""
+        """Tick returns the root's status with the action and blackboard that select returns."""
         tree = Tree(
             Sequence(Condition(is_positive), Action(double)), default_action=jnp.array(-1.0)
         )
 
-        status, action, memory = tree.tick(jnp.array(3.0), jnp.array(0))
+        status, action, blackboard = tree.tick(jnp.array(3.0), jnp.array(0))
         failed, _, _ = tree.tick(jnp.array(-3.0), jnp.array(0))
 
         assert status == SUCCESS
         assert failed == FAILURE
         npt.assert_allclose(action, tree.select(jnp.array(3.0), jnp.array(0))[0])
-        assert memory == 0
+        assert blackboard == 0
 
     def test_default_action(self):
         """The default action is returned when no action node is reached."""
@@ -117,10 +117,10 @@ class TestTree:
             Selector(Sequence(Condition(is_positive), Action(double)), Scale(jnp.array(3.0))),
             jnp.zeros(()),
         )
-        obs, memory = jnp.array(-2.0), jnp.array(0)
+        obs, blackboard = jnp.array(-2.0), jnp.array(0)
 
-        expected, _ = tree.select(obs, memory)
-        result, _ = jax.jit(tree.select)(obs, memory)
+        expected, _ = tree.select(obs, blackboard)
+        result, _ = jax.jit(tree.select)(obs, blackboard)
 
         npt.assert_allclose(result, expected)
 
@@ -174,7 +174,7 @@ class Env(NamedTuple):
     charger: Array
 
 
-class Memory(NamedTuple):
+class Blackboard(NamedTuple):
     charging: Array
     target: Array
 
@@ -203,35 +203,35 @@ def step_towards(position, goal):
     return delta * jnp.minimum(SPEED / (distance + 1e-6), 1.0)
 
 
-def update_charging(obs, memory):
-    charging = jnp.where(memory.charging, obs.battery < 0.95, obs.battery < 0.2)
-    return memory._replace(charging=charging)
+def update_charging(obs, blackboard):
+    charging = jnp.where(blackboard.charging, obs.battery < 0.95, obs.battery < 0.2)
+    return blackboard._replace(charging=charging)
 
 
-def is_charging(obs, memory):
-    return memory.charging
+def is_charging(obs, blackboard):
+    return blackboard.charging
 
 
-def any_gems_left(obs, memory):
+def any_gems_left(obs, blackboard):
     return ~obs.collected.all()
 
 
-def is_target_collected(obs, memory):
-    return obs.collected[memory.target]
+def is_target_collected(obs, blackboard):
+    return obs.collected[blackboard.target]
 
 
-def choose_nearest_gem(obs, memory):
+def choose_nearest_gem(obs, blackboard):
     distance = jnp.linalg.norm(obs.gems - obs.position, axis=-1)
     distance = jnp.where(obs.collected, jnp.inf, distance)
-    return memory._replace(target=jnp.argmin(distance))
+    return blackboard._replace(target=jnp.argmin(distance))
 
 
-def go_to_charger(obs, memory):
+def go_to_charger(obs, blackboard):
     return step_towards(obs.position, obs.charger)
 
 
-def go_to_target(obs, memory):
-    return step_towards(obs.position, obs.gems[memory.target])
+def go_to_target(obs, blackboard):
+    return step_towards(obs.position, obs.gems[blackboard.target])
 
 
 robot = Tree(
@@ -256,15 +256,17 @@ robot = Tree(
 
 def rollout(key, num_steps=1000):
     env = reset(key)
-    memory = Memory(charging=jnp.array(False), target=jnp.array(0))
+    blackboard = Blackboard(charging=jnp.array(False), target=jnp.array(0))
 
     def step(carry, _):
-        env, memory = carry
-        action, memory = robot.select(env, memory)
+        env, blackboard = carry
+        action, blackboard = robot.select(env, blackboard)
         env = env_step(env, action)
-        return (env, memory), (env.battery, memory.charging)
+        return (env, blackboard), (env.battery, blackboard.charging)
 
-    (env, memory), (battery, was_charging) = jax.lax.scan(step, (env, memory), length=num_steps)
+    (env, blackboard), (battery, was_charging) = jax.lax.scan(
+        step, (env, blackboard), length=num_steps
+    )
     return env, battery, was_charging
 
 

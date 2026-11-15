@@ -27,11 +27,11 @@ FAILURE, SUCCESS, RUNNING, SKIPPED = 0, 1, 2, 3
 def _call(
     fn: Callable,
     obs: PyTree,
-    memory: PyTree,
+    blackboard: PyTree,
     key: PRNGKey | None,
     action: PyTree,
 ) -> PyTree:
-    """Call `fn(obs, memory)`, passing `key` and `action` only if its signature declares them."""
+    """Call `fn(obs, blackboard)`, passing `key` and `action` only if it declares them."""
     parameters = inspect.signature(fn).parameters
     declared = {}
     if "action" in parameters:
@@ -41,7 +41,7 @@ def _call(
             raise ValueError(f"{fn.__qualname__} needs a random key. Pass key=... to Tree.select.")
         declared["key"] = key
 
-    return fn(obs, memory, **declared)
+    return fn(obs, blackboard, **declared)
 
 
 def _is_dynamic(value: Any) -> bool:
@@ -89,49 +89,50 @@ class Node:
     >>> class Approach(Node):
     ...     gain: Array
     ...
-    ...     def tick(self, obs, memory):
-    ...         return SUCCESS, self.gain * (obs.target - obs.position), memory
+    ...     def tick(self, obs, blackboard):
+    ...         return SUCCESS, self.gain * (obs.target - obs.position), blackboard
     """
 
     def tick(
         self,
         obs: PyTree,
-        memory: PyTree,
+        blackboard: PyTree,
     ) -> tuple[Int[Array, ""] | int, PyTree | None, PyTree]:
-        """Return `status, action, memory`. Use `None` for the action to leave it unchanged."""
+        """Return `status, action, blackboard`. Use `None` for the action to leave it unchanged."""
         raise NotImplementedError(f"{type(self).__name__} must implement tick")
 
     def visit(
         self,
         obs: PyTree,
-        memory: PyTree,
+        blackboard: PyTree,
         action: PyTree,
         reached: Bool[Array, ""] | bool,
         key: PRNGKey | None,
     ) -> tuple[Int[Array, ""], PyTree, PyTree, list[Int[Array, ""]]]:
-        """Tick this node, keeping its action and memory only where `reached`, and list statuses.
+        """Tick this node, keeping its results only where `reached`, and list statuses.
 
         >>> class ForceSuccess(Node):
         ...     child: Node
         ...
-        ...     def visit(self, obs, memory, action, reached, key):
-        ...         _, action, memory, below = self.child.visit(obs, memory, action, reached, key)
+        ...     def visit(self, obs, blackboard, action, reached, key):
+        ...         visited = self.child.visit(obs, blackboard, action, reached, key)
+        ...         _, action, blackboard, below = visited
         ...         status = jnp.asarray(SUCCESS)
-        ...         return status, action, memory, [jnp.where(reached, status, SKIPPED), *below]
+        ...         return status, action, blackboard, [jnp.where(reached, status, SKIPPED), *below]
         """
-        status, new_action, new_memory = _call(self.tick, obs, memory, key, action)
+        status, new_action, new_blackboard = _call(self.tick, obs, blackboard, key, action)
         new_action = action if new_action is None else new_action
 
         def keep(new: Array, old: Array) -> Array:
             if jnp.shape(new) != jnp.shape(old):
                 raise ValueError(
                     f"{self._label()} returned shape {jnp.shape(new)} where {jnp.shape(old)} was "
-                    "expected. Match the shapes of default_action and the incoming memory."
+                    "expected. Match the shapes of default_action and the incoming blackboard."
                 )
             return jnp.where(reached, new, old)
 
-        action, memory = jax.tree.map(keep, (new_action, new_memory), (action, memory))
-        return jnp.asarray(status), action, memory, [jnp.where(reached, status, SKIPPED)]
+        action, blackboard = jax.tree.map(keep, (new_action, new_blackboard), (action, blackboard))
+        return jnp.asarray(status), action, blackboard, [jnp.where(reached, status, SKIPPED)]
 
     def _label(self) -> str:
         """Short name for error messages and display."""
@@ -192,8 +193,8 @@ class Tree:
     ...     ),
     ...     default_action=jnp.zeros(2),
     ... )
-    >>> action, memory = tree.select(obs, memory)
-    >>> action, memory = jax.vmap(tree.select)(obs, memory)  # batched
+    >>> action, blackboard = tree.select(obs, blackboard)
+    >>> action, blackboard = jax.vmap(tree.select)(obs, blackboard)  # batched
     """
 
     root: Node
@@ -202,30 +203,32 @@ class Tree:
     def select(
         self,
         obs: PyTree,
-        memory: PyTree,
+        blackboard: PyTree,
         *,
         key: PRNGKey | None = None,
     ) -> tuple[PyTree, PyTree]:
-        """Select an action and update memory. `key` is needed only by stochastic nodes.
+        """Select an action and update the blackboard. `key` is needed only by stochastic nodes.
 
-        >>> action, memory = tree.select(obs, memory)
+        >>> action, blackboard = tree.select(obs, blackboard)
         """
-        _, action, memory = self.tick(obs, memory, key=key)
-        return action, memory
+        _, action, blackboard = self.tick(obs, blackboard, key=key)
+        return action, blackboard
 
     def tick(
         self,
         obs: PyTree,
-        memory: PyTree,
+        blackboard: PyTree,
         *,
         key: PRNGKey | None = None,
     ) -> tuple[Int[Array, ""], PyTree, PyTree]:
         """Select as `select` does, also returning the root's status.
 
-        >>> status, action, memory = tree.tick(obs, memory)
+        >>> status, action, blackboard = tree.tick(obs, blackboard)
         """
-        status, action, memory, _ = self.root.visit(obs, memory, self.default_action, True, key)
-        return status, action, memory
+        status, action, blackboard, _ = self.root.visit(
+            obs, blackboard, self.default_action, True, key
+        )
+        return status, action, blackboard
 
     def __repr__(self) -> str:
         from .display import render
