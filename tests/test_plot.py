@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import urlparse
@@ -15,6 +16,7 @@ from bonsax import (
     Cooldown,
     Decorator,
     Invert,
+    Leaf,
     Parallel,
     RandomSelector,
     Selector,
@@ -22,8 +24,11 @@ from bonsax import (
     Tree,
     Write,
     animate,
+    nodes,
     plot,
 )
+from bonsax.display import background
+from bonsax.plot import _BADGES, _DIAMOND, _GLYPHS, _RING
 from bonsax.typing import Array
 
 
@@ -74,32 +79,98 @@ blackboard = Blackboard(charging=jnp.array(False), timer=jnp.array(0))
 
 class TestPlot:
     def test_structure(self):
-        """A tree alone draws every node, captions each leaf with its kind and has no statuses."""
+        """A tree alone draws every node and has no statuses."""
         figure = plot(robot)
 
-        assert figure.svg.count('<g id="n') == 10
-        assert "is_battery_" in figure.svg and "? Selector" in figure.svg
-        assert figure.svg.count(">condition</text>") == 2
+        assert figure.svg.count('<g id="n') == 9
+        assert ">is_battery_low</text>" in figure.svg and ">Selector</text>" in figure.svg
+        assert "<title>is_battery_low, condition</title>" in figure.svg
+        assert 'class="mark' not in figure.svg
+        assert figure.svg.count('class="e walked"') == 8
         assert " done" not in figure.svg
         assert '"ticks": []' in figure.html
 
     def test_tick(self):
-        """A tick captions each reached node with its status and fades the nodes it skipped."""
+        """A tick marks each reached node with its status and fades the nodes it skipped."""
         figure = plot(robot, jnp.array(0.1), blackboard)
 
         # The first sequence fails at its condition, so the second one runs and the last is skipped
-        assert figure.svg.count(" done") == 8
+        assert figure.svg.count(" done") == 7
         assert figure.svg.count('class="n skipped"') == 2
-        assert figure.svg.count(">failure</text>") == 2
+        assert figure.svg.count('class="mark failure"') == 2
+        assert figure.svg.count('class="mark success"') == 5
         assert "<title>is_charging, condition, failure</title>" in figure.svg
         assert "<title>go_to_target, action, skipped</title>" in figure.svg
 
-    def test_caption_swaps(self):
-        """A finished leaf shows its status in place of its kind. A skipped leaf keeps its kind."""
-        figure = plot(robot, jnp.array(0.1), blackboard)
+    def test_labels(self):
+        """A label replaces a node's name, which moves to the tooltip."""
+        tree = Tree(
+            Selector(
+                Sequence(Condition(is_charging), Action(go_to_charger), label="recharge"),
+                Action(go_to_target, label="explore <fast>"),
+            ),
+            default_action=jnp.zeros(2),
+        )
 
-        assert ">condition</text>" not in figure.svg
-        assert figure.svg.count(">action</text>") == 2
+        svg = plot(tree, jnp.array(0.1), blackboard).svg
+
+        assert ">recharge</text>" in svg and ">explore &lt;fast&gt;</text>" in svg
+        assert ">go_to_target</text>" not in svg
+        assert "<title>recharge, Sequence, composite, failure</title>" in svg
+        assert "<title>explore &lt;fast&gt;, go_to_target, action, success</title>" in svg
+
+    def test_direction(self):
+        """A tree grows to the right by default, or downwards when vertical."""
+
+        def corners(figure):
+            boxes = re.findall(r'class="box" x="([\d.]+)" y="([\d.]+)"', figure.svg)
+            return [(float(x), float(y)) for x, y in boxes]
+
+        across, down = corners(plot(robot)), corners(plot(robot, direction="vertical"))
+
+        assert across[0][0] == min(x for x, _ in across)
+        assert down[0][1] == min(y for _, y in down)
+        assert [x for x, _ in across] != [x for x, _ in down]
+        with pytest.raises(ValueError, match="'horizontal' or 'vertical'"):
+            plot(robot, direction="diagonal")  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("direction", ["horizontal", "vertical"])
+    def test_no_overlap(self, direction):
+        """No two nodes overlap, however labels widen the tree."""
+        long = "a label much longer than any of the names"
+        tree = Tree(
+            Selector(
+                Sequence(Condition(is_charging), Action(go_to_charger), label=long),
+                Selector(Sequence(Action(go_to_target), label="inner"), label=long),
+                Invert(Condition(is_battery_low, label=long)),
+            ),
+            default_action=jnp.zeros(2),
+        )
+
+        found = re.findall(
+            r'class="box" x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="([\d.]+)"',
+            plot(tree, direction=direction).svg,
+        )
+        boxes = [tuple(map(float, box)) for box in found]
+
+        assert len(boxes) == 9
+        for i, (x, y, w, h) in enumerate(boxes):
+            for other_x, other_y, other_w, other_h in boxes[:i]:
+                apart = x >= other_x + other_w or other_x >= x + w
+                assert apart or y >= other_y + other_h or other_y >= y + h
+
+    def test_notes(self):
+        """The page explains each node with the first line of its docstring."""
+
+        def explore(obs, blackboard):
+            """Head somewhere new.
+
+            More detail."""
+            return jnp.ones(2)
+
+        html = plot(Tree(Priority(Action(explore)), jnp.zeros(2))).html
+
+        assert '"notes": ["", "Head somewhere new."]' in html
 
     def test_fields(self):
         """The page lists obs, the blackboard and the action, showing what the tick changed."""
@@ -108,6 +179,16 @@ class TestPlot:
         assert '"obs": [["", "0.1", false]]' in figure.html
         assert '["charging", "False → True", true], ["timer", "0", false]' in figure.html
         assert '"action": [["", "[-1. -1.]", false]]' in figure.html
+
+    def test_field_names(self):
+        """Fields of dicts and nested pytrees are named by their plain path."""
+        tree = Tree(Action(lambda obs, blackboard: obs["arm"].timer), jnp.array(0))
+
+        html = plot(tree, {"arm": blackboard, "speed": jnp.array(2)}).html
+
+        assert (
+            '"obs": [["arm.charging", "False", false], ["arm.timer", "0", false], ["speed",' in html
+        )
 
     def test_any_tree(self, key):
         """Stochastic, stateful and user-defined nodes all draw, with their own colours."""
@@ -122,9 +203,45 @@ class TestPlot:
 
         figure = plot(tree, jnp.array(0.1), blackboard, key=key)
 
-        assert figure.svg.count('<g id="n') == 12
-        assert "rgb(192, 204, 240)" in figure.svg
+        assert figure.svg.count('<g id="n') == 11
+        assert f"fill:rgb{background(Retry(Condition(is_charging)))}" in figure.svg
         assert "0 → 3" in figure.html
+
+    def test_symbols(self):
+        """Each built-in composite and decorator has its own symbol. Leaves have no badge."""
+        kinds = {
+            kind
+            for kind in vars(nodes).values()
+            if isinstance(kind, type)
+            and issubclass(kind, (Composite, Decorator))
+            and kind not in (Composite, Decorator)
+        }
+
+        assert set(_BADGES) == kinds
+        assert len({*_BADGES.values(), _RING, _DIAMOND}) == len(kinds) + 2
+        assert (
+            "badge" not in plot(Tree(Action(go_to_target), jnp.zeros(2))).svg.split("</style>")[1]
+        )
+
+    def test_leaves(self):
+        """Leaves are round. Actions and writes have a grey symbol each, and other leaves none."""
+
+        class Probe(Leaf): ...
+
+        kinds = [Condition(is_charging), Action(go_to_target), Write(start_charging)]
+        body = plot(Tree(Sequence(*kinds, Probe(is_charging)), jnp.zeros(2))).svg.split("</style>")[
+            1
+        ]
+
+        assert body.count('rx="14"') == 4
+        assert body.count('class="glyph"') == len(set(_GLYPHS.values())) == 2
+
+    def test_default_symbols(self):
+        """User-defined composites and decorators share a default symbol each."""
+        svg = plot(Tree(Priority(Retry(Action(go_to_target))), jnp.zeros(2))).svg
+
+        assert svg.count(f'd="{_RING}"') == 1
+        assert svg.count(f'd="{_DIAMOND}"') == 1
 
     def test_large_array(self):
         """A large array is listed by type and shape instead of its values."""

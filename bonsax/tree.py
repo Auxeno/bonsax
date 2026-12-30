@@ -24,10 +24,16 @@ from .typing import Array, Bool, Int, PRNGKey, PyTree
 FAILURE, SUCCESS, RUNNING, SKIPPED = 0, 1, 2, 3
 
 
-def _name(fn: Callable) -> str:
-    """Name of a function, seeing through `functools.partial`, or the type of a callable object."""
+def _unwrap(fn: Callable) -> Callable:
+    """Return the function inside any `functools.partial`."""
     while isinstance(fn, functools.partial):
         fn = fn.func
+    return fn
+
+
+def _name(fn: Callable) -> str:
+    """Name of a function, seeing through `functools.partial`, or the type of a callable object."""
+    fn = _unwrap(fn)
     return getattr(fn, "__name__", type(fn).__name__)
 
 
@@ -81,7 +87,7 @@ def _register_node_as_pytree(cls: type) -> None:
     jtu.register_pytree_with_keys(cls, flatten_with_keys, unflatten)
 
 
-@dataclass_transform()
+@dataclass_transform(field_specifiers=(dataclasses.field,))
 class Node:
     """Base class for behaviour tree nodes.
 
@@ -133,7 +139,7 @@ class Node:
         def keep(new: Array, old: Array) -> Array:
             if jnp.shape(new) != jnp.shape(old):
                 raise ValueError(
-                    f"{self._label()} returned shape {jnp.shape(new)} where {jnp.shape(old)} was "
+                    f"{self._name()} returned shape {jnp.shape(new)} where {jnp.shape(old)} was "
                     "expected. Match the shapes of default_action and the incoming blackboard."
                 )
             return jnp.where(reached, new, old)
@@ -141,7 +147,7 @@ class Node:
         action, blackboard = jax.tree.map(keep, (new_action, new_blackboard), (action, blackboard))
         return jnp.asarray(status), action, blackboard, [jnp.where(reached, status, SKIPPED)]
 
-    def _label(self) -> str:
+    def _name(self) -> str:
         """Short name for error messages and display."""
         return type(self).__name__
 

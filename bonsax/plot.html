@@ -5,48 +5,85 @@
 <title>Bonsax tree</title>
 <style>
   html { background: var(--bg); color: var(--ink); }
-  body { margin: 0 auto; padding: 18px; max-width: 1200px; position: relative; }
+  body { margin: 0 auto; padding: 18px; max-width: 1200px; position: relative;
+    -webkit-user-select: none; user-select: none; }
   svg.bx { display: block; width: 100%; height: auto; max-height: 72vh; cursor: grab; touch-action: none; }
   svg.bx:active { cursor: grabbing; }
-  .bar { display: flex; align-items: center; gap: 10px; margin: 10px 0; color: var(--muted); }
-  input[type=range] { accent-color: var(--ink); }
-  button { font: inherit; color: var(--ink); background: none; border: 1px solid var(--line);
-    border-radius: 6px; padding: 4px 10px; cursor: pointer; }
-  button:hover, button.on { border-color: var(--ink); }
-  .panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
-  section { background: var(--panel); border-radius: 8px; padding: 10px 12px; }
-  h3 { margin: 0 0 6px; font: inherit; color: var(--muted); }
-  .row { display: flex; gap: 12px; padding: 2px 0; }
-  .row .k { color: var(--muted); min-width: 90px; }
-  .row.changed .v { border-bottom: 1px solid var(--ink); }
-  #tip { position: absolute; display: none; background: var(--ink); color: var(--bg); padding: 5px 9px;
-    border-radius: 6px; pointer-events: none; white-space: nowrap; transform: translateX(-50%); line-height: 1.5; }
-  label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+  .bar { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+  #view { justify-content: flex-end; margin-bottom: 10px; }
+  #replay { gap: 14px; margin: 14px 0; padding: 8px 14px 8px 8px; background: var(--panel); border-radius: 12px; }
+  #where { font: 500 12.5px system-ui, -apple-system, "Segoe UI", sans-serif; min-width: 52px; text-align: right; font-variant-numeric: tabular-nums; }
+
+  /* Every control shares one height, radius and hover, and is filled while it is on */
+  button { display: inline-flex; align-items: center; justify-content: center; height: 30px; min-width: 30px;
+    padding: 0 10px; border: 0; border-radius: 8px; background: none; color: var(--muted); cursor: pointer;
+    font: 500 12.5px system-ui, -apple-system, "Segoe UI", sans-serif; transition: background .15s, color .15s; }
+  button:hover { background: var(--hover); color: var(--ink); }
+  button[aria-pressed=true] { background: var(--card); color: var(--ink); box-shadow: 0 0 0 1px var(--line); }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6;
+    stroke-linecap: round; stroke-linejoin: round; }
+  button.icon { padding: 0; }
+  #play { background: var(--accent); color: var(--bg); }
+  #play:hover { filter: brightness(1.08); }
+  #play svg { fill: currentColor; stroke-width: 1.2; }
+  #play .pause, #play.on .start { display: none; }
+  #play.on .pause { display: block; }
+  .group { display: flex; gap: 2px; }
+
+  /* The slider's track is filled up to its thumb */
+  input[type=range] { --at: 0%; flex: 1; min-width: 80px; height: 18px; margin: 0; background: none; cursor: pointer;
+    -webkit-appearance: none; appearance: none; border-radius: 9px; }
+  input[type=range]::-webkit-slider-runnable-track { height: 4px; border-radius: 2px;
+    background: linear-gradient(to right, var(--accent) var(--at), var(--line) var(--at)); }
+  input[type=range]::-moz-range-track { height: 4px; border-radius: 2px;
+    background: linear-gradient(to right, var(--accent) var(--at), var(--line) var(--at)); }
+  input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; margin-top: -5px;
+    border: 3px solid var(--accent); border-radius: 50%; background: var(--card); box-sizing: border-box; }
+  input[type=range]::-moz-range-thumb { width: 14px; height: 14px; border: 3px solid var(--accent);
+    border-radius: 50%; background: var(--card); box-sizing: border-box; }
+
+  /* The tree's memory in one card, and what the tick was given and chose in another */
+  .panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; }
+  .card { background: var(--panel); border-radius: 12px; }
+  section { padding: 14px 18px; }
+  section + section { border-top: 1px solid var(--line); }
+  h3 { margin: 0 0 8px; font: 600 12.5px system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 26px; }
+  .row .k { color: var(--muted); }
+  .row .v { text-align: right; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
+  .row .was { color: var(--muted); }
+  .row .now { background: var(--tint); border-radius: 6px; padding: 3px 8px; margin: 0 -8px 0 4px; }
+  #tip { position: absolute; display: none; background: var(--ink); color: var(--bg); padding: 7px 11px;
+    border-radius: 7px; pointer-events: none; width: max-content; max-width: 340px; transform: translateX(-50%); line-height: 1.5; }
+  #tip div + div { opacity: 0.75; }
   [hidden] { display: none !important; }
 </style>
 
-<div class="bar" style="margin-top: 0">
-  <span style="flex: 1"></span>
-  <button id="fit">Fit</button>
-  <button id="dark">Dark</button>
-  <button id="light">Light</button>
+<div class="bar" id="view">
+  <button id="fit" class="icon" title="Fit the whole tree" aria-label="Fit the whole tree">
+    <svg viewBox="0 0 16 16"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/></svg>
+  </button>
+  <button id="theme" class="icon" title="Switch between light and dark" aria-label="Switch between light and dark">
+    <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5a5.5 5.5 0 0 1 0 11z" fill="currentColor"/></svg>
+  </button>
 </div>
 
 {{svg}}
 
 <div class="bar" id="replay" hidden>
-  <button id="play">Play</button>
-  <input id="step" type="range" min="0" step="1" style="flex: 1" aria-label="Position in the replay">
-  <span id="where" style="min-width: 90px" hidden></span>
-  <span class="bar" id="pacing" style="margin: 0">
-    <span>speed</span>
-    <input id="speed" type="range" min="0.25" max="2" step="0.25" value="0.5" style="width: 100px" aria-label="Replay speed">
-    <span id="pace" style="min-width: 40px">0.5×</span>
+  <button id="play" class="icon" aria-label="Play">
+    <svg class="start" viewBox="0 0 16 16"><path d="M5.5 3.5v9l7-4.5z"/></svg>
+    <svg class="pause" viewBox="0 0 16 16"><path d="M5 4v8M11 4v8" stroke-width="2.4"/></svg>
+  </button>
+  <input id="step" type="range" min="0" step="1" aria-label="Position in the replay">
+  <span id="where" hidden></span>
+  <button id="trace" aria-pressed="false" title="Walk through the nodes of every step" hidden>Trace</button>
+  <span class="group" id="speeds" role="group" aria-label="Replay speed">
+    <button data-speed="0.5" aria-pressed="true">0.5×</button>
+    <button data-speed="1" aria-pressed="false">1×</button>
+    <button data-speed="2" aria-pressed="false">2×</button>
   </span>
-</div>
-<div class="bar" id="episode" hidden>
-  <label><input id="trace" type="checkbox"> trace each step</label>
-  <span style="flex: 1"></span>
 </div>
 <div class="panels" id="panels"></div>
 <div id="tip"></div>
@@ -59,23 +96,18 @@ const svg = document.querySelector("svg.bx");
 const count = data.parents.length;
 const node = i => document.getElementById("n" + i);
 const edge = i => document.getElementById("e" + i);
+const shape = i => node(i).querySelector(".box").getBBox();
 const tip = document.getElementById("tip");
 
-// Theme: follows the system until a button picks one
-const darkButton = document.getElementById("dark"), lightButton = document.getElementById("light");
-function theme(dark) {
+// Theme: follows the system until the button switches it
+let dark = matchMedia("(prefers-color-scheme: dark)").matches;
+document.getElementById("theme").onclick = () => {
+  dark = !dark;
   for (const el of document.querySelectorAll(".bx")) {
     el.classList.toggle("dark", dark);
     el.classList.toggle("light", !dark);
   }
-  darkButton.classList.toggle("on", dark);
-  lightButton.classList.toggle("on", !dark);
-}
-darkButton.onclick = () => theme(true);
-lightButton.onclick = () => theme(false);
-const system = matchMedia("(prefers-color-scheme: dark)").matches;
-darkButton.classList.toggle("on", system);
-lightButton.classList.toggle("on", !system);
+};
 
 // The tree is drawn at its own size where it fits. A wider tree opens on its root, at full height
 const box = svg.viewBox.baseVal;
@@ -84,8 +116,7 @@ svg.style.height = `min(72vh, ${box.height}px)`;
 const tall = svg.clientHeight || box.height;
 const visible = svg.clientWidth * box.height / tall;
 if (visible < box.width) {
-  const rect = node(0).querySelector("rect");
-  const centre = +rect.getAttribute("x") + rect.getAttribute("width") / 2;
+  const root = shape(0), centre = root.x + root.width / 2;
   box.x = Math.max(0, Math.min(box.width - visible, centre - visible / 2));
   box.width = visible;
 }
@@ -133,7 +164,7 @@ function run(t) {
 }
 let step = 0, at = -1, hovered = -1;
 
-// Hovering a node names it, its family and where it stands in the tick
+// Hovering a node names it, says what it is and where it stands in the tick, and what it does
 function state(i) {
   if (!ticks.length) return "";
   const now = run(step);
@@ -144,13 +175,18 @@ function state(i) {
 function showTip() {
   if (hovered < 0) return;
   const page = document.body.getBoundingClientRect();
-  const rect = node(hovered).querySelector("rect").getBoundingClientRect();
+  const rect = node(hovered).querySelector(".box").getBoundingClientRect();
   const status = state(hovered);
   tip.textContent = "";
-  tip.append(data.names[hovered], document.createElement("br"), data.families[hovered] + (status ? " · " + status : ""));
-  tip.style.left = rect.left + rect.width / 2 - page.left + "px";
-  tip.style.top = rect.bottom - page.top + 10 + "px";
+  const about = data.details[hovered].concat(status || []).join(" · ");
+  for (const line of [data.names[hovered], about, data.notes[hovered]]) {
+    if (line) tip.appendChild(document.createElement("div")).textContent = line;
+  }
   tip.style.display = "block";
+  // Keep the whole tip on the page beside a node near its edge
+  const half = tip.offsetWidth / 2, middle = rect.left + rect.width / 2 - page.left;
+  tip.style.left = Math.max(half, Math.min(page.width - half, middle)) + "px";
+  tip.style.top = rect.bottom - page.top + 10 + "px";
 }
 for (let i = 0; i < count; i++) {
   node(i).querySelector("title").remove();
@@ -159,27 +195,19 @@ for (let i = 0; i < count; i++) {
 }
 
 if (ticks.length) {
-  const NS = "http://www.w3.org/2000/svg";
-  const dot = svg.appendChild(document.createElementNS(NS, "g"));
-  dot.setAttribute("pointer-events", "none");
-  for (const [radius, opacity] of [[10, 0.2], [4.5, 1]]) {
-    const circle = dot.appendChild(document.createElementNS(NS, "circle"));
-    circle.setAttribute("r", radius);
-    circle.setAttribute("fill", "var(--ink)");
-    circle.setAttribute("opacity", opacity);
-  }
-  const place = point => dot.setAttribute("transform", `translate(${point.x} ${point.y})`);
+  // The branch being crossed, drawn over the tree from parent to child
+  const trail = svg.insertBefore(document.createElementNS("http://www.w3.org/2000/svg", "path"), node(0));
+  trail.setAttribute("class", "e trail");
 
   const slider = document.getElementById("step"), play = document.getElementById("play");
-  const speed = document.getElementById("speed"), trace = document.getElementById("trace");
+  const trace = document.getElementById("trace"), speeds = document.querySelectorAll("#speeds button");
   const where = document.getElementById("where"), panels = document.getElementById("panels");
   document.getElementById("replay").hidden = false;
-  // One tick scrubs through its moves. An episode scrubs through its steps and gains a second row
+  // One tick scrubs through its moves. An episode scrubs through its steps, and can trace each one
   slider.max = episode ? ticks.length - 1 : run(0).moves.length;
-  if (episode) {
-    document.getElementById("episode").hidden = where.hidden = false;
-    document.getElementById("episode").append(document.getElementById("pacing"));
-  }
+  trace.hidden = where.hidden = !episode;
+  const tracing = () => trace.getAttribute("aria-pressed") === "true";
+  let speed = 0.5;
   let timer = null, frame = null, playing = false, listed = -1;
 
   // List the fields of the current step: obs, blackboard with what changed, and the action
@@ -187,20 +215,32 @@ if (ticks.length) {
     if (listed === step) return;
     listed = step;
     panels.textContent = "";
-    for (const [title, rows] of Object.entries(ticks[step].fields)) {
-      const section = panels.appendChild(document.createElement("section"));
-      section.appendChild(document.createElement("h3")).textContent = title;
-      for (const [name, value, changed] of rows) {
-        const row = section.appendChild(document.createElement("div"));
-        row.className = changed ? "row changed" : "row";
-        if (name) Object.assign(row.appendChild(document.createElement("span")), { className: "k", textContent: name });
-        Object.assign(row.appendChild(document.createElement("span")), { className: "v", textContent: value });
+    const add = (parent, tag, className, text) =>
+      Object.assign(parent.appendChild(document.createElement(tag)), { className, textContent: text });
+    const cards = [[["Blackboard", "blackboard"]], [["Observation", "obs"], ["Action", "action"]]];
+    const fields = ticks[step].fields;
+    for (const card of cards.map(card => card.filter(([, key]) => fields[key].length))) {
+      if (!card.length) continue;
+      const box = add(panels, "div", "card", "");
+      for (const [title, key] of card) {
+        const section = add(box, "section", "", "");
+        add(section, "h3", "", title);
+        for (const [name, value, changed] of fields[key]) {
+          const row = add(section, "div", "row", "");
+          add(row, "span", "k", name || "value");
+          const shown = add(row, "span", "v", changed ? "" : value);
+          if (!changed) continue;
+          // A field the tick changed shows its old value, then the new one picked out
+          const [before, after] = value.split(" → ");
+          add(shown, "span", "was", before + " → ");
+          add(shown, "span", "now", after);
+        }
       }
     }
   }
 
-  // Draw the current tick as it stands after move `at`, leaving the dot alone while it is gliding
-  function draw(moveDot = true) {
+  // Draw the current tick as it stands after move `at`
+  function draw() {
     const now = run(step);
     const [current, leaving] = at < 0 ? [-1, false] : now.moves[at];
     const focus = leaving && current > 0 ? data.parents[current] : current;
@@ -209,22 +249,18 @@ if (ticks.length) {
       classes.toggle("done", done);
       classes.toggle("skipped", now.skipped(i) && now.faded[i] <= at);
       classes.toggle("at", i === focus && at < now.last);
-      // One caption: a leaf shows its kind until it finishes, then its status takes the slot
-      node(i).querySelector(".cap").textContent = done ? data.words[now.statuses[i]] : data.kinds[i];
+      const mark = node(i).querySelector(".mark");
+      mark.setAttribute("class", "mark " + (done ? data.words[now.statuses[i]] : ""));
+      mark.setAttribute("d", done ? data.marks[now.statuses[i]] : "");
       if (i) {
         edge(i).classList.toggle("walked", !now.skipped(i) && now.arrived[i] <= at);
         edge(i).classList.toggle("skipped", now.skipped(i) && now.faded[i] <= at);
       }
     }
-    dot.style.display = at < 0 || at === now.last ? "none" : "";
-    if (moveDot && at >= 0) {
-      const path = current ? edge(current) : null, rect = node(0).querySelector("rect");
-      place(path
-        ? path.getPointAtLength(leaving ? 0 : path.getTotalLength())
-        : { x: +rect.getAttribute("x") + rect.getAttribute("width") / 2, y: +rect.getAttribute("y") });
-    }
+    trail.style.display = "none";
     slider.value = episode ? step : at + 1;
-    where.textContent = `step ${step + 1} of ${ticks.length}`;
+    slider.style.setProperty("--at", 100 * slider.value / (slider.max || 1) + "%");
+    where.textContent = `${step + 1} / ${ticks.length}`;
     list();
     showTip();
   }
@@ -234,51 +270,51 @@ if (ticks.length) {
     cancelAnimationFrame(frame);
     timer = null;
     playing = false;
-    play.textContent = "Play";
+    trail.style.display = "none";
+    play.classList.remove("on");
+    play.setAttribute("aria-label", "Play");
   }
 
-  // Make one move, easing the dot along the branch it crosses, then go on to the next
+  // Make one move, then go on to the next. Arriving at a node first draws the branch that leads to it
   function advance() {
     const now = run(step);
     if (at >= now.last) {
       if (!episode) return stop();
-      timer = setTimeout(next, 500 / speed.value);
+      timer = setTimeout(next, 500 / speed);
       return;
     }
-    at++;
-    const [current, leaving] = now.moves[at];
-    const path = current ? edge(current) : null;
-    if (!path || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    const [current, leaving] = now.moves[at + 1];
+    function arrive() {
+      at++;
       draw();
-      timer = setTimeout(advance, 350 / speed.value);
-      return;
+      timer = setTimeout(advance, (leaving ? 130 : 200) / speed);
     }
-    if (leaving) draw(false);
-    dot.style.display = "";
-    const length = path.getTotalLength(), began = performance.now(), duration = 380 / speed.value;
-    (function glide(time) {
+    if (leaving || !current || matchMedia("(prefers-reduced-motion: reduce)").matches) return arrive();
+
+    const path = edge(current), length = path.getTotalLength();
+    const began = performance.now(), duration = 190 / speed;
+    trail.setAttribute("d", path.getAttribute("d"));
+    trail.style.strokeDasharray = length;
+    trail.style.strokeDashoffset = length;
+    trail.style.display = "";
+    (function grow(time) {
       const t = Math.max(0, Math.min(1, (time - began) / duration));
-      const eased = t < 0.5 ? 2 * t * t : 1 - (2 - 2 * t) ** 2 / 2;
-      place(path.getPointAtLength(length * (leaving ? 1 - eased : eased)));
-      if (t < 1) {
-        frame = requestAnimationFrame(glide);
-        return;
-      }
-      if (!leaving) draw();
-      timer = setTimeout(advance, (leaving ? 120 : 260) / speed.value);
+      trail.style.strokeDashoffset = length * (1 - t) ** 2;
+      if (t < 1) frame = requestAnimationFrame(grow);
+      else arrive();
     })(began);
   }
 
   // Show the current step while playing: traced from the root, or as its finished tick
   function show() {
-    if (!episode || trace.checked) {
+    if (!episode || tracing()) {
       if (episode || at >= run(step).last) at = -1;
       draw();
       advance();
     } else {
       at = run(step).last;
       draw();
-      timer = setTimeout(next, 700 / speed.value);
+      timer = setTimeout(next, 700 / speed);
     }
   }
   function next() {
@@ -291,7 +327,8 @@ if (ticks.length) {
     if (playing) return stop();
     if (episode && step >= ticks.length - 1) step = 0;
     playing = true;
-    play.textContent = "Pause";
+    play.classList.add("on");
+    play.setAttribute("aria-label", "Pause");
     show();
   };
   slider.oninput = () => {
@@ -300,8 +337,18 @@ if (ticks.length) {
     at = episode ? run(step).last : +slider.value - 1;
     draw();
   };
-  trace.onchange = () => { stop(); at = run(step).last; draw(); };
-  speed.oninput = () => { document.getElementById("pace").textContent = +speed.value + "×"; };
+  trace.onclick = () => {
+    trace.setAttribute("aria-pressed", !tracing());
+    stop();
+    at = run(step).last;
+    draw();
+  };
+  for (const button of speeds) {
+    button.onclick = () => {
+      speed = +button.dataset.speed;
+      speeds.forEach(other => other.setAttribute("aria-pressed", other === button));
+    };
+  }
   at = run(0).last;
   draw();
 }

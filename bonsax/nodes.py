@@ -28,6 +28,7 @@ Bases:
 
 Every node belongs to one of these three families. Subclass one to write your own.
 
+Any node takes an optional `label`, shown when the tree is printed or plotted.
 Leaf functions take `(obs, blackboard)`, plus `key` and `action` if they declare them.
 A function that declares `action` receives the action so far, so it can change part of it.
 Stateful decorators keep a counter in a blackboard field the user names.
@@ -53,8 +54,9 @@ class Leaf(Node):
     """
 
     fn: Callable
+    label: str | None = dataclasses.field(default=None, kw_only=True)
 
-    def _label(self) -> str:
+    def _name(self) -> str:
         return _name(self.fn)
 
 
@@ -147,9 +149,10 @@ class Composite(Node):
     """
 
     children: tuple[Node, ...]
+    label: str | None = dataclasses.field(default=None, kw_only=True)
     proceed = SUCCESS
 
-    def __init__(self, *children: Node) -> None:
+    def __init__(self, *children: Node, label: str | None = None) -> None:
 
         functions = [child for child in children if not isinstance(child, Node)]
         if functions:
@@ -159,6 +162,7 @@ class Composite(Node):
             )
 
         self.children = children
+        self.label = label
 
     def visit(
         self,
@@ -198,7 +202,7 @@ class Sequence(Composite, init=False):
 class Selector(Composite, init=False):
     """Tick children in order until one does not fail. Fails if all do.
 
-    >>> behaviour = Selector(recharge, collect_gems, idle)
+    >>> behaviour = Selector(recharge, collect_gems, idle, label="choose what to do")
     """
 
     proceed = FAILURE
@@ -252,9 +256,14 @@ class RandomSelector(Composite, init=False):
 
     logits: Array | Callable | None
 
-    def __init__(self, *children: Node, logits: Array | Callable | None = None) -> None:
+    def __init__(
+        self,
+        *children: Node,
+        logits: Array | Callable | None = None,
+        label: str | None = None,
+    ) -> None:
 
-        super().__init__(*children)
+        super().__init__(*children, label=label)
 
         self.logits = logits if logits is None or callable(logits) else jnp.asarray(logits)
 
@@ -289,9 +298,14 @@ class UtilitySelector(Composite, init=False):
 
     scores: Array | Callable
 
-    def __init__(self, *children: Node, scores: Array | Callable) -> None:
+    def __init__(
+        self,
+        *children: Node,
+        scores: Array | Callable,
+        label: str | None = None,
+    ) -> None:
 
-        super().__init__(*children)
+        super().__init__(*children, label=label)
 
         self.scores = scores if callable(scores) else jnp.asarray(scores)
 
@@ -318,9 +332,14 @@ class Parallel(Composite, init=False):
 
     successes: int | None
 
-    def __init__(self, *children: Node, successes: int | None = None) -> None:
+    def __init__(
+        self,
+        *children: Node,
+        successes: int | None = None,
+        label: str | None = None,
+    ) -> None:
 
-        super().__init__(*children)
+        super().__init__(*children, label=label)
 
         self.successes = successes
 
@@ -365,6 +384,7 @@ class Decorator(Node):
     """
 
     child: Node
+    label: str | None = dataclasses.field(default=None, kw_only=True)
 
 
 class Invert(Decorator):

@@ -18,9 +18,8 @@ from bonsax import (
     Tree,
     UtilitySelector,
     Write,
-    display,
 )
-from bonsax.display import _chip, walk
+from bonsax.display import _chip, _hashed_hue, _rgb, background, walk
 from bonsax.typing import Array
 
 
@@ -68,19 +67,19 @@ robot = Tree(
 ROBOT = """\
 Root
 └─ → Sequence
-   ├─ update_charging                   write
+   ├─ update_charging
    └─ ? Selector
       ├─ → Sequence
-      │  ├─ is_charging                 condition
-      │  └─ go_to_charger               action
+      │  ├─ is_charging
+      │  └─ go_to_charger
       ├─ → Sequence
-      │  ├─ any_gems_left               condition
+      │  ├─ any_gems_left
       │  ├─ ? Selector
       │  │  ├─ ! Invert
-      │  │  │  └─ is_target_collected   condition
-      │  │  └─ choose_nearest_gem       write
-      │  └─ go_to_target                action
-      └─ go_to_charger                  action"""
+      │  │  │  └─ is_target_collected
+      │  │  └─ choose_nearest_gem
+      │  └─ go_to_target
+      └─ go_to_charger"""
 
 
 class TestWalk:
@@ -107,30 +106,34 @@ class TestWalk:
 
 class TestChip:
     def test_builtin_composites(self):
-        """Built-in composites are spaced along the hue range in the order they are defined."""
-        assert "48;2;255;89;89m" in _chip(Sequence())
-        assert "48;2;255;131;89m" in _chip(Selector())
-        assert "48;2;255;172;89m" in _chip(RandomSelector())
-        assert "48;2;255;214;89m" in _chip(UtilitySelector(scores=jnp.zeros(0)))
-        assert "48;2;255;255;89m" in _chip(Parallel())
+        """Sequences, selectors and parallels each have a colour, shared by every selector."""
+        selectors = [Selector(), RandomSelector(), UtilitySelector(scores=jnp.zeros(0))]
 
-    def test_new_composite_respaces(self, monkeypatch):
-        """Adding composites spreads every colour evenly along the same hue range."""
-        monkeypatch.setattr(display, "_COMPOSITES", [Sequence, Selector, Priority])
-
-        assert "48;2;255;172;89m" in _chip(Selector())
-        assert "48;2;255;255;89m" in _chip(Priority())
+        assert background(Sequence()) == (121, 197, 241)
+        assert {background(node) for node in selectors} == {(224, 178, 113)}
+        assert background(Parallel()) == (196, 172, 241)
 
     def test_user_composite(self):
-        """A user-defined composite takes a paler colour fixed by its name, whatever it holds."""
-        assert _chip(Priority(Action(go_to_target))) == _chip(Priority())
-        assert _chip(Priority()) != _chip(RoundRobin())
-        assert _chip(Priority()) != _chip(Sequence())
+        """A user-defined composite takes a colour fixed by its name, whatever it holds."""
+        assert background(Priority(Action(go_to_target))) == background(Priority())
+        assert len({background(node) for node in (Priority(), RoundRobin(), Sequence())}) == 3
 
     def test_user_decorator(self):
-        """A user-defined decorator takes the tinted grey, unlike a built-in one."""
-        assert "48;2;192;204;240m" in _chip(Retry(Action(go_to_target)))
-        assert "48;2;230;230;230m" in _chip(Invert(Action(go_to_target)))
+        """A user-defined decorator takes a greyed colour from its name, unlike a built-in one."""
+        assert background(Invert(Action(go_to_target))) == (183, 186, 194)
+        assert background(Retry(Action(go_to_target))) != background(Invert(Action(go_to_target)))
+
+    def test_hashed_hues(self):
+        """Hues from names stay clear of red and green, and every one can be shown on a screen."""
+        hues = [_hashed_hue(f"Node{i}") for i in range(500)]
+
+        assert all(55 <= hue <= 105 or 190 <= hue <= 345 for hue in hues)
+        assert max(hues) - min(hues) > 280
+        assert all(0 < min(_rgb(0.098, hue)) and max(_rgb(0.098, hue)) < 255 for hue in hues)
+
+    def test_ink(self):
+        """Names print in dark text on their colour."""
+        assert _chip(Sequence()) == "\x1b[48;2;121;197;241m\x1b[38;2;25;25;30m"
 
     def test_bare_node(self):
         """A node outside the three families is unstyled."""
@@ -139,16 +142,35 @@ class TestChip:
 
 class TestRepr:
     def test_tree(self):
-        """A tree prints a `Root` line above its nodes, with each leaf kind in one column."""
+        """A tree prints a `Root` line above its nodes."""
         assert repr(robot) == ROBOT
 
     def test_node(self):
         """A node prints the subtree below it."""
-        assert repr(Invert(Condition(is_charging))) == "! Invert\n└─ is_charging   condition"
+        assert repr(Invert(Condition(is_charging))) == "! Invert\n└─ is_charging"
+
+    def test_labels(self):
+        """Labels line up in one column to the right, and nodes without one add nothing."""
+        node = Selector(
+            Sequence(
+                Condition(is_charging, label="on the pad"),
+                Action(go_to_charger),
+                label="recharge",
+            ),
+            Action(go_to_target),
+        )
+
+        assert repr(node).split("\n") == [
+            "? Selector",
+            "├─ → Sequence         recharge",
+            "│  ├─ is_charging     on the pad",
+            "│  └─ go_to_charger",
+            "└─ go_to_target",
+        ]
 
     def test_leaf(self):
-        """A leaf prints its function name and kind."""
-        assert repr(Action(go_to_target)) == "go_to_target   action"
+        """A leaf prints its function name."""
+        assert repr(Action(go_to_target)) == "go_to_target"
 
     def test_partial_and_callable_object(self):
         """A partial is named after its function and a callable object after its type."""
@@ -158,8 +180,8 @@ class TestRepr:
 
         partial = functools.partial(functools.partial(go_to_target), blackboard=None)
 
-        assert repr(Action(partial)) == "go_to_target   action"
-        assert repr(Action(Steer())) == "Steer   action"
+        assert repr(Action(partial)) == "go_to_target"
+        assert repr(Action(Steer())) == "Steer"
 
     def test_user_node(self):
         """A user-defined node prints its class name."""
