@@ -24,6 +24,13 @@ from .typing import Array, Bool, Int, PRNGKey, PyTree
 FAILURE, SUCCESS, RUNNING, SKIPPED = 0, 1, 2, 3
 
 
+def _name(fn: Callable) -> str:
+    """Name of a function, seeing through `functools.partial`, or the type of a callable object."""
+    while isinstance(fn, functools.partial):
+        fn = fn.func
+    return getattr(fn, "__name__", type(fn).__name__)
+
+
 def _call(
     fn: Callable,
     obs: PyTree,
@@ -38,7 +45,7 @@ def _call(
         declared["action"] = action
     if "key" in parameters:
         if key is None and parameters["key"].default is inspect.Parameter.empty:
-            raise ValueError(f"{fn.__qualname__} needs a random key. Pass key=... to Tree.select.")
+            raise ValueError(f"{_name(fn)} needs a random key. Pass key=... to Tree.select.")
         declared["key"] = key
 
     return fn(obs, blackboard, **declared)

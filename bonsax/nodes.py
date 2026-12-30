@@ -40,7 +40,7 @@ from collections.abc import Callable
 import jax
 import jax.numpy as jnp
 
-from .tree import FAILURE, RUNNING, SKIPPED, SUCCESS, Node, _call
+from .tree import FAILURE, RUNNING, SKIPPED, SUCCESS, Node, _call, _name
 from .typing import Array, Bool, Int, PRNGKey, PyTree
 
 
@@ -55,7 +55,7 @@ class Leaf(Node):
     fn: Callable
 
     def _label(self) -> str:
-        return self.fn.__name__
+        return _name(self.fn)
 
 
 class Condition(Leaf):

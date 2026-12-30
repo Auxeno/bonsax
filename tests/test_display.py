@@ -1,3 +1,4 @@
+import functools
 import re
 
 import jax.numpy as jnp
@@ -148,6 +149,17 @@ class TestRepr:
     def test_leaf(self):
         """A leaf prints its function name and kind."""
         assert repr(Action(go_to_target)) == "go_to_target   action"
+
+    def test_partial_and_callable_object(self):
+        """A partial is named after its function and a callable object after its type."""
+
+        class Steer:
+            def __call__(self, obs, blackboard): ...
+
+        partial = functools.partial(functools.partial(go_to_target), blackboard=None)
+
+        assert repr(Action(partial)) == "go_to_target   action"
+        assert repr(Action(Steer())) == "Steer   action"
 
     def test_user_node(self):
         """A user-defined node prints its class name."""
