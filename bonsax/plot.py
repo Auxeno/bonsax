@@ -382,8 +382,8 @@ def plot(
     obs: PyTree = None,
     blackboard: PyTree = None,
     *,
-    key: PRNGKey | None = None,
     direction: Direction = "horizontal",
+    key: PRNGKey | None = None,
 ) -> Figure:
     """Draw a tree's structure, or one tick of it when given what `select` takes.
 
@@ -391,7 +391,8 @@ def plot(
 
     >>> plot(tree).show()
     >>> plot(tree, direction="vertical").show()
-    >>> plot(tree, obs, blackboard).save("robot.html")
+    >>> plot(tree, obs).save("robot.html")
+    >>> plot(tree, obs, blackboard).save("robot.html")  # for a tree with memory
     """
     if obs is None and blackboard is None:
         return _figure(tree, [], direction)
@@ -404,16 +405,19 @@ def plot(
 def animate(
     tree: Tree,
     observations: Sequence[PyTree],
-    blackboards: Sequence[PyTree],
+    blackboards: Sequence[PyTree] | None = None,
     *,
-    keys: Sequence[PRNGKey] | Array | None = None,
     direction: Direction = "horizontal",
+    keys: Sequence[PRNGKey] | Array | None = None,
 ) -> Figure:
     """Draw an episode, from lists of what `select` took at each step.
 
-    >>> animate(tree, observations, blackboards).show()
+    >>> animate(tree, observations).show()
+    >>> animate(tree, observations, blackboards).show()  # for a tree with memory
     >>> animate(tree, observations, blackboards, keys=keys).save("episode.html")
     """
+    if blackboards is None:
+        blackboards = [None] * len(observations)
     for name, steps in (("observations", observations), ("blackboards", blackboards)):
         if type(steps) not in (list, tuple):
             raise TypeError(

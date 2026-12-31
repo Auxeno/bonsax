@@ -29,7 +29,7 @@ Bases:
 Every node belongs to one of these three families. Subclass one to write your own.
 
 Any node takes an optional `label`, shown when the tree is printed or plotted.
-Leaf functions take `(obs, blackboard)`, plus `key` and `action` if they declare them.
+Leaf functions take `obs`, plus `blackboard`, `action` and `key` if they declare them.
 A function that declares `action` receives the action so far, so it can change part of it.
 Stateful decorators keep a counter in a blackboard field the user names.
 """
@@ -46,7 +46,7 @@ from .typing import Array, Bool, Int, PRNGKey, PyTree
 
 
 class Leaf(Node):
-    """Base for nodes that wrap a function `fn(obs, blackboard)`.
+    """Base for nodes that wrap a function of `obs`, and of `blackboard` if it takes one.
 
     >>> class Probe(Leaf):
     ...     def tick(self, obs, blackboard):
@@ -61,9 +61,9 @@ class Leaf(Node):
 
 
 class Condition(Leaf):
-    """Succeed when `fn(obs, blackboard)` is true, fail otherwise.
+    """Succeed when `fn` is true, fail otherwise.
 
-    >>> def is_battery_low(obs, blackboard):
+    >>> def is_battery_low(obs):
     ...     return obs.battery < 0.2
     >>> node = Condition(is_battery_low)
     """
@@ -73,22 +73,22 @@ class Condition(Leaf):
         obs: PyTree,
         blackboard: PyTree,
         *,
-        key: PRNGKey | None = None,
         action: PyTree = None,
+        key: PRNGKey | None = None,
     ) -> tuple[Int[Array, ""] | int, PyTree | None, PyTree]:
 
-        passed = _call(self.fn, obs, blackboard, key, action)
+        passed = _call(self.fn, obs, blackboard, action, key)
 
         return jnp.where(passed, SUCCESS, FAILURE), None, blackboard
 
 
 class Action(Leaf):
-    """Produce the action `fn(obs, blackboard)` and succeed, or keep running until `until` holds.
+    """Produce the action `fn` returns and succeed, or keep running until `until` holds.
 
-    >>> def go_to_charger(obs, blackboard):
+    >>> def go_to_charger(obs):
     ...     return obs.charger - obs.position
     >>> node = Action(go_to_charger)
-    >>> def fire(obs, blackboard, action):
+    >>> def fire(obs, action):
     ...     return action._replace(fire=True)  # changes one part of the action so far
     >>> node = Action(fire)
     >>> node = Action(go_to_charger, until=is_battery_full)  # RUNNING while the battery fills
@@ -101,21 +101,21 @@ class Action(Leaf):
         obs: PyTree,
         blackboard: PyTree,
         *,
-        key: PRNGKey | None = None,
         action: PyTree = None,
+        key: PRNGKey | None = None,
     ) -> tuple[Int[Array, ""] | int, PyTree | None, PyTree]:
 
-        new_action = _call(self.fn, obs, blackboard, key, action)
+        new_action = _call(self.fn, obs, blackboard, action, key)
         if self.until is None:
             return SUCCESS, new_action, blackboard
 
-        finished = _call(self.until, obs, blackboard, key, action)
+        finished = _call(self.until, obs, blackboard, action, key)
 
         return jnp.where(finished, SUCCESS, RUNNING), new_action, blackboard
 
 
 class Write(Leaf):
-    """Replace the blackboard with `fn(obs, blackboard)` and succeed.
+    """Replace the blackboard with what `fn` returns and succeed.
 
     >>> def start_charging(obs, blackboard):
     ...     return blackboard._replace(charging=True)
@@ -127,11 +127,11 @@ class Write(Leaf):
         obs: PyTree,
         blackboard: PyTree,
         *,
-        key: PRNGKey | None = None,
         action: PyTree = None,
+        key: PRNGKey | None = None,
     ) -> tuple[Int[Array, ""] | int, PyTree | None, PyTree]:
 
-        return SUCCESS, None, _call(self.fn, obs, blackboard, key, action)
+        return SUCCESS, None, _call(self.fn, obs, blackboard, action, key)
 
 
 class Composite(Node):
@@ -279,7 +279,9 @@ class RandomSelector(Composite, init=False):
         if key is None:
             raise ValueError("RandomSelector needs a random key. Pass key=... to Tree.select.")
 
-        logits = self.logits(obs, blackboard) if callable(self.logits) else self.logits
+        logits = (
+            _call(self.logits, obs, blackboard, key=key) if callable(self.logits) else self.logits
+        )
         logits = jnp.zeros(len(self.children)) if logits is None else logits
         sample = functools.partial(
             jax.random.categorical, jax.random.fold_in(key, len(self.children))
@@ -291,7 +293,7 @@ class RandomSelector(Composite, init=False):
 class UtilitySelector(Composite, init=False):
     """Tick the child with the highest of `scores` among those that do not fail. Fails if all do.
 
-    >>> def score_needs(obs, blackboard):
+    >>> def score_needs(obs):
     ...     return jnp.stack([1.0 - obs.battery, obs.gems_in_view])
     >>> behaviour = UtilitySelector(recharge, collect_gems, scores=score_needs)
     """
@@ -318,7 +320,9 @@ class UtilitySelector(Composite, init=False):
         key: PRNGKey | None,
     ) -> tuple[Int[Array, ""], PyTree, PyTree, list[Int[Array, ""]]]:
 
-        scores = self.scores(obs, blackboard) if callable(self.scores) else self.scores
+        scores = (
+            _call(self.scores, obs, blackboard, key=key) if callable(self.scores) else self.scores
+        )
 
         return _visit_one(self, scores, jnp.argmax, obs, blackboard, action, reached, key)
 

@@ -12,178 +12,140 @@
 
 ---
 
-A behaviour tree picks an action by working through a tree of simple checks and
-behaviours. Bonsax builds them from plain functions, and every tree is a
-[pytree](https://docs.jax.dev/en/latest/pytrees.html) that works directly with native
-JAX transforms, so one tree can control thousands of agents at once.
+Bonsax is a simple behaviour tree library for JAX. Write small checks and actions as plain
+functions, arrange them in a tree, and get an agent that is easy to read and easy to change.
+Trees are [pytrees](https://docs.jax.dev/en/latest/pytrees.html) that work directly with
+`jax.jit` and `jax.vmap`.
+
+<img src="https://raw.githubusercontent.com/auxeno/bonsax/main/assets/episode.svg" alt="A robot mining gems and delivering them, with its behaviour tree updating at every step">
+
+This robot is about 100 lines, in
+[`examples/mining.py`](https://github.com/auxeno/bonsax/blob/main/examples/mining.py).
+
+## Quickstart
 
 ```bash
 pip install bonsax
 ```
 
-## Your first tree
-
-Take a robot that heads for a target, but goes to its charger when the battery is low.
-Each check and behaviour is a function of an observation and a blackboard, which is the
-tree's memory. This tree doesn't need any memory yet.
+Build a tree:
 
 ```python
-from typing import NamedTuple
-
-import jax
 import jax.numpy as jnp
 
-from bonsax import Action, Condition, Selector, Sequence, Tree, Write, animate, plot
+from bonsax import Action, Condition, Selector, Sequence, Tree
 
 
-class Obs(NamedTuple):
-    battery: jax.Array
-    to_charger: jax.Array
-    to_target: jax.Array
+def is_bag_full(obs):
+    return obs["bag"] == 3
 
 
-def is_battery_low(obs, blackboard):
-    return obs.battery < 0.2
+def go_to_chest(obs):
+    return jnp.sign(obs["to_chest"])
 
 
-def go_to_charger(obs, blackboard):
-    return obs.to_charger
-
-
-def go_to_target(obs, blackboard):
-    return obs.to_target
+def go_to_gem(obs):
+    return jnp.sign(obs["to_gem"])
 
 
 tree = Tree(
     Selector(
         Sequence(
-            Condition(is_battery_low),
-            Action(go_to_charger),
+            Condition(is_bag_full),
+            Action(go_to_chest),
+            label="deliver",
         ),
-        Action(go_to_target),
+        Action(go_to_gem),
     ),
-    default_action=jnp.zeros(2),
+    default_action=jnp.array([0, 0]),
 )
+print(tree)
 ```
 
-Call `select` to get an action, and `plot` to see how it was chosen:
+<img src="https://raw.githubusercontent.com/auxeno/bonsax/main/assets/print.svg" alt="The tree printed in a terminal">
+
+A `Selector` tries its children until one succeeds. A `Sequence` runs its children until one
+fails. So this robot delivers when its bag is full, and otherwise looks for gems.
+
+Ask it for an action:
 
 ```python
-obs = Obs(
-    battery=jnp.array(0.6),
-    to_charger=jnp.array([-1.0, 0.0]),
-    to_target=jnp.array([1.0, 0.0]),
-)
-
-action, _ = tree.select(obs, None)  # [1. 0.], towards the target
-plot(tree, obs, None).show()
+obs = {
+    "bag": jnp.array(3),
+    "to_gem": jnp.array([2, 1]),
+    "to_chest": jnp.array([-2, 2]),
+}
+action, _ = tree.select(obs)  # [-1, 1], towards the chest
 ```
 
-<img src="https://raw.githubusercontent.com/auxeno/bonsax/main/assets/tree.svg" alt="The robot's tree, with the battery check failing and go_to_target succeeding">
+Observations and actions can be any pytree.
 
-A `Sequence` runs its children in order until one doesn't succeed. A `Selector` runs them
-until one doesn't fail. Here the battery is fine, so the check fails, the rest of its
-sequence is skipped, and the selector falls through to `go_to_target`. A third status,
-running, is drawn as an hourglass and means a node needs more ticks to finish.
-
-## Adding memory
-
-This robot has a flaw: it leaves the charger as soon as its battery is back above 20%.
-To charge fully, it has to remember that it is charging. That goes on the blackboard,
-which `Write` updates. This version also gives part of the tree a `label`:
+## Plotting
 
 ```python
-class Blackboard(NamedTuple):
-    charging: jax.Array
+from bonsax import animate, plot
 
+plot(tree).show()  # the tree
+plot(tree, obs).show()  # one decision
+animate(tree, [obs]).show()  # an episode, from a list of steps
+```
 
-def update_charging(obs, blackboard):
-    # Start when low, and carry on until full
-    is_low = obs.battery < 0.2
-    is_full = obs.battery >= 1.0
-    return Blackboard(charging=is_low | (blackboard.charging & ~is_full))
+<img src="https://raw.githubusercontent.com/auxeno/bonsax/main/assets/plot.svg" alt="The tree choosing to deliver, with the branch it skipped faded out">
 
+Plots open in the browser, and save as HTML or SVG with `.save("tree.svg")`.
 
-def is_charging(obs, blackboard):
-    return blackboard.charging
+## Batching
 
+Run one tree for thousands of agents:
 
-tree = Tree(
-    Sequence(
-        Write(update_charging),
-        Selector(
-            Sequence(
-                Condition(is_charging),
-                Action(go_to_charger),
-                label="recharge",
-            ),
-            Action(go_to_target),
-        ),
-    ),
-    default_action=jnp.zeros(2),
-)
+```python
+import jax
 
-blackboard = Blackboard(charging=jnp.array(False))
+batch = jax.tree.map(lambda x: jnp.stack([x] * 4096), obs)
+actions, _ = jax.jit(jax.vmap(tree.select))(batch)
+```
+
+Every node is computed on every step, so skipped branches still cost compute.
+
+## Memory
+
+A tree remembers things on a blackboard, which can be any dict, `NamedTuple` or dataclass.
+`select` returns the updated one, to pass back in on the next step:
+
+```python
+from bonsax import Cooldown
+
+dash = Cooldown(Action(go_to_gem), steps=5, counter="timer")
+tree = Tree(dash, default_action=jnp.array([0, 0]))
+
+blackboard = {"timer": jnp.array(0)}
 action, blackboard = tree.select(obs, blackboard)
 ```
 
-`select` returns the new blackboard, to pass back in on the next tick. Over an episode, the
-robot now runs its battery down, charges until full, and sets off again:
-
-<img src="https://raw.githubusercontent.com/auxeno/bonsax/main/assets/episode.svg" alt="The robot's tree over an episode, switching to go_to_charger when the battery is low and back when it is full">
-
-Any node can take a `label`, which replaces its name in plots. Plots grow to the right, or
-downwards with `direction="vertical"`.
-
-To step through an episode of your own, pass `animate` a list of observations and
-blackboards. It opens an interactive replay in the browser, where hovering over a node says what it does.
-
-```python
-animate(tree, [obs], [blackboard]).show()
-```
-
-## Scaling up
-
-`select` is a pure function, so it can be compiled and batched like any other. This picks
-actions for 4,096 robots at once:
-
-```python
-robots = Obs(
-    battery=jnp.linspace(0.0, 1.0, 4096),
-    to_charger=jnp.tile(obs.to_charger, (4096, 1)),
-    to_target=jnp.tile(obs.to_target, (4096, 1)),
-)
-blackboards = Blackboard(charging=jnp.zeros(4096, dtype=bool))
-
-select = jax.jit(jax.vmap(tree.select))
-actions, blackboards = select(robots, blackboards)
-```
-
-Every node is computed on every tick, and results are kept only where a node was reached.
-Skipped branches therefore still cost compute.
+Functions that need the blackboard take it as a second argument, and `Write` updates it.
 
 ## Nodes
 
-| Kind       | Node              | Behaviour                                                 |
-|------------|-------------------|-----------------------------------------------------------|
-| Leaves     | `Condition`       | Succeeds when a function returns true                     |
-|            | `Action`          | Produces an action, optionally running until a condition holds |
-|            | `Write`           | Updates the blackboard                                    |
-| Composites | `Sequence`        | Runs children in order until one doesn't succeed          |
-|            | `Selector`        | Runs children in order until one doesn't fail             |
-|            | `RandomSelector`  | Runs one child, sampled from those that don't fail        |
-|            | `UtilitySelector` | Runs the highest scoring child that doesn't fail          |
-|            | `Parallel`        | Runs every child                                          |
-| Decorators | `Invert`          | Swaps its child's success and failure                     |
-|            | `Succeed`         | Turns its child's failure into success                    |
-|            | `Fail`            | Turns its child's success into failure                    |
-|            | `Cooldown`        | Blocks its child for some ticks after it succeeds         |
-|            | `Timeout`         | Fails a child that runs for too long                      |
-|            | `Repeat`          | Runs its child until it has succeeded a number of times   |
-|            | `Retry`           | Runs its child until it has failed a number of times      |
+| Node              | What it does                                       |
+|-------------------|----------------------------------------------------|
+| **Leaves**        |                                                    |
+| `Condition`       | Checks something                                   |
+| `Action`          | Chooses an action, over several steps with `until` |
+| `Write`           | Updates the blackboard                             |
+| **Composites**    |                                                    |
+| `Sequence`        | Runs children until one fails                      |
+| `Selector`        | Tries children until one succeeds                  |
+| `RandomSelector`  | Picks a child at random                            |
+| `UtilitySelector` | Picks the child with the highest score             |
+| `Parallel`        | Runs every child                                   |
+| **Decorators**    |                                                    |
+| `Invert`          | Swaps success and failure                          |
+| `Succeed`, `Fail` | Turns failure into success, or success into failure |
+| `Cooldown`        | Blocks its child for a while after it succeeds     |
+| `Timeout`         | Fails its child if it runs for too long            |
+| `Repeat`, `Retry` | Runs its child until it has succeeded, or failed, enough times |
 
-To write your own, subclass `Leaf`, `Composite` or `Decorator`. Each has an example in its
-docstring.
+To write your own, subclass `Leaf`, `Composite` or `Decorator`. Their docstrings have examples.
 
 ## License
 

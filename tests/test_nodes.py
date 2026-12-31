@@ -1,3 +1,4 @@
+import functools
 from typing import NamedTuple
 
 import jax
@@ -229,6 +230,56 @@ class TestWrite:
 
         assert status == SUCCESS
         assert blackboard == 1
+
+
+class TestOptionalBlackboard:
+    def test_tree_without_memory(self, key):
+        """Every kind of leaf function can take the observation alone, and `select` too."""
+        tree = Tree(
+            Selector(
+                Sequence(Condition(lambda obs: obs > 5), Action(lambda obs: obs * 2)),
+                RandomSelector(
+                    UtilitySelector(Action(lambda obs: -obs), scores=lambda obs: obs[None]),
+                    logits=lambda obs: obs[None],
+                ),
+            ),
+            default_action=jnp.array(0.0),
+        )
+
+        action, blackboard = tree.select(jnp.array(6.0), key=key)
+        batch, _ = jax.jit(jax.vmap(lambda obs: tree.select(obs, key=key)))(jnp.array([6.0, 1.0]))
+
+        assert action == 12 and blackboard is None
+        assert batch.tolist() == [12, -1]
+
+    @pytest.mark.parametrize(
+        "fn, expected",
+        [
+            (lambda obs: 0, 0),
+            (lambda obs, blackboard: blackboard, 7),
+            (lambda obs, memory: memory, 7),
+            (lambda obs, blackboard=None: blackboard, 7),
+            (lambda *args: args[1], 7),
+            (lambda obs, radius=2: radius, 2),
+            (functools.partial(lambda obs, radius: radius, radius=3), 3),
+            (lambda obs, action: action, 1),
+            (lambda obs, blackboard, action: blackboard + action, 8),
+        ],
+    )
+    def test_what_a_function_receives(self, fn, expected):
+        """The blackboard goes to a second required argument, or to one named for it."""
+        tree = Tree(Action(fn), default_action=jnp.array(1))
+
+        action, _ = tree.select(jnp.array(0), jnp.array(7))
+
+        assert action == expected
+
+    def test_counter_needs_blackboard(self):
+        """A node that keeps a counter says so when there is no blackboard."""
+        tree = Tree(Cooldown(Action(lambda obs: obs), steps=2, counter="timer"), jnp.array(0))
+
+        with pytest.raises(ValueError, match="'timer' is not a field of the blackboard"):
+            tree.select(jnp.array(0))
 
 
 class TestSequence:

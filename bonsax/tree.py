@@ -41,10 +41,10 @@ def _call(
     fn: Callable,
     obs: PyTree,
     blackboard: PyTree,
-    key: PRNGKey | None,
-    action: PyTree,
+    action: PyTree = None,
+    key: PRNGKey | None = None,
 ) -> PyTree:
-    """Call `fn(obs, blackboard)`, passing `key` and `action` only if it declares them."""
+    """Call `fn(obs)`, passing the blackboard, `action` and `key` only if it takes them."""
     parameters = inspect.signature(fn).parameters
     declared = {}
     if "action" in parameters:
@@ -54,7 +54,18 @@ def _call(
             raise ValueError(f"{_name(fn)} needs a random key. Pass key=... to Tree.select.")
         declared["key"] = key
 
-    return fn(obs, blackboard, **declared)
+    # A second parameter with a default, like `radius=2`, is kept unless it is named `blackboard`
+    kinds = inspect.Parameter
+    others = [p for name, p in parameters.items() if name not in declared]
+    positional = [
+        p for p in others if p.kind in (kinds.POSITIONAL_ONLY, kinds.POSITIONAL_OR_KEYWORD)
+    ]
+    second = positional[1] if len(positional) > 1 else None
+    wanted = second is not None and (second.default is kinds.empty or second.name == "blackboard")
+    if wanted or any(p.kind is kinds.VAR_POSITIONAL for p in others):
+        return fn(obs, blackboard, **declared)
+
+    return fn(obs, **declared)
 
 
 def _is_dynamic(value: Any) -> bool:
@@ -133,7 +144,7 @@ class Node:
         ...         status = jnp.asarray(SUCCESS)
         ...         return status, action, blackboard, [jnp.where(reached, status, SKIPPED), *below]
         """
-        status, new_action, new_blackboard = _call(self.tick, obs, blackboard, key, action)
+        status, new_action, new_blackboard = _call(self.tick, obs, blackboard, action, key)
         new_action = action if new_action is None else new_action
 
         def keep(new: Array, old: Array) -> Array:
@@ -216,13 +227,14 @@ class Tree:
     def select(
         self,
         obs: PyTree,
-        blackboard: PyTree,
+        blackboard: PyTree = None,
         *,
         key: PRNGKey | None = None,
     ) -> tuple[PyTree, PyTree]:
         """Select an action and update the blackboard. `key` is needed only by stochastic nodes.
 
-        >>> action, blackboard = tree.select(obs, blackboard)
+        >>> action, _ = tree.select(obs)
+        >>> action, blackboard = tree.select(obs, blackboard)  # for a tree with memory
         """
         _, action, blackboard = self.tick(obs, blackboard, key=key)
         return action, blackboard
@@ -230,7 +242,7 @@ class Tree:
     def tick(
         self,
         obs: PyTree,
-        blackboard: PyTree,
+        blackboard: PyTree = None,
         *,
         key: PRNGKey | None = None,
     ) -> tuple[Int[Array, ""], PyTree, PyTree]:

@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="bx" viewBox="0 0 282 160" width="282" height="160"><style>
+.bx{--bg:#ffffff;--card:#ffffff;--panel:#f6f6f8;--ink:#25262d;--muted:#7d808c;--line:#dfe0e7;--walked:#9ea2b1;--hover:rgba(40,50,90,.06);--tint:rgba(11,128,184,.11);--accent:#0b80b8;--success:#16884a;--failure:#d63c3c;font:12px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+@media(prefers-color-scheme:dark){.bx:not(.light){--bg:#141418;--card:#1e1e24;--panel:#1b1b21;--ink:#e9eaf0;--muted:#9093a0;--line:#34353f;--walked:#737686;--hover:rgba(255,255,255,.07);--tint:rgba(121,197,241,.16);--accent:#79c5f1;--success:#5bd892;--failure:#ff8a80}}
+.bx.dark{--bg:#141418;--card:#1e1e24;--panel:#1b1b21;--ink:#e9eaf0;--muted:#9093a0;--line:#34353f;--walked:#737686;--hover:rgba(255,255,255,.07);--tint:rgba(121,197,241,.16);--accent:#79c5f1;--success:#5bd892;--failure:#ff8a80}
+.bx .bg{fill:var(--bg)}
+.bx .e{fill:none;stroke:var(--line);stroke-width:1.3;stroke-linecap:round}
+.bx .e.walked{stroke:var(--walked);stroke-width:1.7}
+.bx .e.trail{stroke:var(--accent);stroke-width:2.2}
+.bx .e.skipped{stroke-dasharray:3 4}
+.bx .box{fill:var(--card);stroke:var(--line);stroke-width:1}
+.bx .n text{fill:var(--ink);dominant-baseline:central}
+.bx .n .label{font:600 12.5px system-ui,-apple-system,"Segoe UI",sans-serif}
+.bx .symbol,.bx .glyph,.bx .mark{fill:none;stroke-width:1.6}
+.bx .symbol,.bx .glyph,.bx .mark{stroke-linecap:round;stroke-linejoin:round}
+.bx .symbol{stroke:#19191e}
+.bx .glyph{stroke:var(--muted);stroke-width:1.4}
+.bx .mark{stroke-width:2.2}
+.bx .success{stroke:var(--success)}
+.bx .failure{stroke:var(--failure)}
+.bx .running{stroke:var(--muted);stroke-width:1.4}
+.bx .n.at .box{stroke:var(--accent);stroke-width:2}
+.bx .n.skipped{opacity:0.4}
+</style><rect class="bg" width="100%" height="100%" rx="12"/><text xml:space="preserve" x="24.0" y="30.0" textLength="31.2" style="font-size:13px;font-weight:bold;fill:var(--ink);white-space:pre;dominant-baseline:central">Root</text><text xml:space="preserve" x="24.0" y="50.0" textLength="23.4" style="font-size:13px;font-weight:normal;fill:var(--muted);white-space:pre;dominant-baseline:central">└─ </text><rect x="47.4" y="40" width="78.0" height="20" fill="rgb(224,178,113)"/><text xml:space="preserve" x="47.4" y="50.0" textLength="78.0" style="font-size:13px;font-weight:normal;fill:#19191e;white-space:pre;dominant-baseline:central">? Selector</text><text xml:space="preserve" x="24.0" y="70.0" textLength="46.8" style="font-size:13px;font-weight:normal;fill:var(--muted);white-space:pre;dominant-baseline:central">   ├─ </text><rect x="70.8" y="60" width="78.0" height="20" fill="rgb(121,197,241)"/><text xml:space="preserve" x="70.8" y="70.0" textLength="78.0" style="font-size:13px;font-weight:normal;fill:#19191e;white-space:pre;dominant-baseline:central">→ Sequence</text><text xml:space="preserve" x="148.8" y="70.0" textLength="109.2" style="font-size:13px;font-weight:normal;fill:var(--muted);white-space:pre;dominant-baseline:central">       deliver</text><text xml:space="preserve" x="24.0" y="90.0" textLength="70.2" style="font-size:13px;font-weight:normal;fill:var(--muted);white-space:pre;dominant-baseline:central">   │  ├─ </text><text xml:space="preserve" x="94.2" y="90.0" textLength="85.8" style="font-size:13px;font-weight:normal;fill:var(--ink);white-space:pre;dominant-baseline:central">is_bag_full</text><text xml:space="preserve" x="24.0" y="110.0" textLength="70.2" style="font-size:13px;font-weight:normal;fill:var(--muted);white-space:pre;dominant-baseline:central">   │  └─ </text><text xml:space="preserve" x="94.2" y="110.0" textLength="85.8" style="font-size:13px;font-weight:normal;fill:var(--ink);white-space:pre;dominant-baseline:central">go_to_chest</text><text xml:space="preserve" x="24.0" y="130.0" textLength="46.8" style="font-size:13px;font-weight:normal;fill:var(--muted);white-space:pre;dominant-baseline:central">   └─ </text><text xml:space="preserve" x="70.8" y="130.0" textLength="70.2" style="font-size:13px;font-weight:normal;fill:var(--ink);white-space:pre;dominant-baseline:central">go_to_gem</text></svg>

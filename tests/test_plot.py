@@ -284,6 +284,12 @@ class TestAnimate:
 
         assert figure.html.count('"statuses"') == 3
 
+    def test_without_blackboards(self):
+        """A tree without memory replays from observations alone."""
+        tree = Tree(Action(lambda obs: obs), jnp.array(0.0))
+
+        assert animate(tree, self.observations).html.count('"statuses"') == 3
+
     def test_stacked(self):
         """A stacked pytree is rejected with the way to split it."""
         with pytest.raises(TypeError, match="Split a stacked pytree"):
